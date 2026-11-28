@@ -1,0 +1,179 @@
+/* Awford: the page, its content styles, find panel, picture toolbar. */
+
+.wd-canvas {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: auto;
+  padding-block: 28px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+
+.wd-page {
+  --page-h: 1056px;
+  margin: 0 auto;
+  background-color: #ffffff;
+  background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--page-h) - 1px), #e1e4ea calc(var(--page-h) - 1px), #e1e4ea var(--page-h));
+  color: #1d2230;
+  box-shadow: 0 1px 3px rgba(20, 26, 40, 0.12), 0 8px 24px rgba(20, 26, 40, 0.08);
+  outline: none;
+  font-size: 11pt;
+  line-height: 1.4;
+  overflow-wrap: break-word;
+  tab-size: 4;
+  caret-color: #1d2230;
+  box-sizing: border-box;
+}
+.wd-page::selection, .wd-page *::selection { background: rgba(47, 91, 211, 0.22); }
+
+/* Content styles (mirrored in the HTML/.doc export). */
+.wd-page p { margin: 0 0 8pt; }
+.wd-page h1 { font-size: 26pt; font-weight: 600; margin: 0 0 10pt; letter-spacing: -0.01em; line-height: 1.15; }
+.wd-page h2 { font-size: 16pt; font-weight: 600; color: #1f4fbf; margin: 14pt 0 6pt; line-height: 1.25; }
+.wd-page h3 { font-size: 13pt; font-weight: 600; color: #1f4fbf; margin: 12pt 0 4pt; }
+.wd-page h4 { font-size: 11pt; font-weight: 700; margin: 10pt 0 4pt; }
+.wd-page blockquote { margin: 8pt 0; padding: 2pt 12pt; border-left: 3px solid #c9d3ea; color: #4a5469; font-style: italic; }
+.wd-page pre { font-family: Consolas, "Courier New", monospace; background: #f4f5f8; padding: 8pt 10pt; border-radius: 4px; white-space: pre-wrap; font-size: 10pt; }
+.wd-page code { font-family: Consolas, "Courier New", monospace; font-size: 0.92em; background: #f1f3f7; padding: 0 3px; border-radius: 3px; }
+.wd-page ul, .wd-page ol { margin: 0 0 8pt; padding-left: 24pt; }
+.wd-page li { margin: 0 0 2pt; }
+.wd-page table { border-collapse: collapse; width: 100%; margin: 6pt 0 10pt; }
+.wd-page td, .wd-page th { border: 1px solid #b8c0cf; padding: 4pt 6pt; vertical-align: top; min-width: 2em; }
+.wd-page th { background: #f1f4fa; text-align: left; font-weight: 600; }
+.wd-page img { max-width: 100%; height: auto; cursor: pointer; }
+.wd-page img.wd-img-on { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wd-page a { color: #1f4fbf; text-decoration: underline; }
+.wd-page hr { border: 0; border-top: 1px solid #c9ced8; margin: 12pt 0; }
+.wd-page hr.wd-pagebreak { border-top: 1px dashed #9aa3b5; margin: 18pt 0; overflow: visible; position: relative; }
+.wd-page hr.wd-pagebreak::after {
+  content: "Page break";
+  position: absolute;
+  left: 50%;
+  top: -0.7em;
+  transform: translateX(-50%);
+  background: #ffffff;
+  color: #8a93a6;
+  font: 9pt var(--font-ui);
+  padding: 0 8px;
+}
+
+::highlight(aw-find) { background-color: #fde68a; color: inherit; }
+::highlight(aw-find-current) { background-color: #f59e0b; color: #111111; }
+
+/* ---------------------------------------------------------------- picture toolbar */
+
+.wd-imgbar {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  white-space: nowrap;
+}
+.wd-imgbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font-size: 12px;
+  color: var(--ink);
+}
+.wd-imgbtn:hover { background: var(--hover); }
+.wd-imgsep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+
+/* ---------------------------------------------------------------- find panel */
+
+.wd-find {
+  position: absolute;
+  top: 10px;
+  right: max(16px, env(safe-area-inset-right, 0px));
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(440px, calc(100% - 32px));
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  box-shadow: var(--shadow);
+}
+.wd-find-row { display: flex; align-items: center; gap: 4px; }
+.wd-find-in { flex: 1; min-width: 0; height: 32px; font-size: 13px; }
+.wd-find-count { min-width: 66px; text-align: right; font-size: 12px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wd-find-rrow { display: none; }
+.wd-find-replace .wd-find-rrow { display: flex; }
+.wd-find-btn { height: 32px; padding: 0 10px; font-size: 12.5px; }
+.wd-find-case { padding-left: 34px; font-size: 12px; color: var(--ink-2); }
+
+/* ---------------------------------------------------------------- ribbon extras */
+
+.wd-styles { display: grid; grid-template-rows: repeat(2, 30px); grid-auto-flow: column; grid-auto-columns: 92px; gap: 3px; }
+.wd-style {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  height: 30px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #ffffff;
+  color: #1d2230;
+  text-align: left;
+}
+.wd-style:hover { border-color: var(--line-strong); background: #f8f9fb; }
+.wd-style.aw-on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.wd-style-prev { font-size: 12px; line-height: 1; white-space: nowrap; }
+.wd-style-name { font-size: 9.5px; line-height: 1; color: #6b7385; white-space: nowrap; }
+.wd-style-h1 .wd-style-prev { font-size: 15px; font-weight: 600; }
+.wd-style-h2 .wd-style-prev { font-size: 13.5px; font-weight: 600; color: #1f4fbf; }
+.wd-style-h3 .wd-style-prev { font-size: 12.5px; font-weight: 600; color: #1f4fbf; }
+.wd-style-h4 .wd-style-prev { font-weight: 700; }
+.wd-style-blockquote .wd-style-prev { font-style: italic; color: #4a5469; }
+.wd-style-pre .wd-style-prev { font-family: Consolas, "Courier New", monospace; }
+
+.wd-flip .aw-icon { transform: scaleY(-1); }
+.wd-mirror .aw-icon { transform: scaleX(-1); }
+
+.wd-tpick { padding: 4px 2px 2px; }
+.wd-tlabel { font-size: 12.5px; padding: 2px 6px 8px; color: var(--ink-2); }
+.wd-tgrid { display: grid; grid-template-columns: repeat(10, 18px); gap: 3px; padding: 0 6px 8px; }
+.wd-tcell { width: 18px; height: 18px; padding: 0; border: 1px solid var(--line-strong); border-radius: 2px; background: var(--surface); }
+.wd-tcell.wd-ton { background: var(--accent-soft); border-color: var(--accent); }
+
+.wd-syms { display: grid; grid-template-columns: repeat(10, 30px); gap: 2px; padding: 4px; }
+.wd-sym { width: 30px; height: 30px; padding: 0; border: 0; border-radius: 5px; background: none; font-size: 16px; }
+.wd-sym:hover { background: var(--hover); }
+
+.wd-wc { display: flex; flex-direction: column; }
+.wd-wc-row { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.wd-wc-row:last-child { border-bottom: 0; }
+.wd-wc-row strong { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 720px) {
+  .wd-canvas { padding-block: 14px 48px; padding-left: max(8px, env(safe-area-inset-left, 0px)); padding-right: max(8px, env(safe-area-inset-right, 0px)); }
+}
+
+@media print {
+  html[data-view="awford"], html[data-view="awford"] body { height: auto; overflow: visible; background: #fff; }
+  html[data-view="awford"] .aw-view-awford { display: block !important; height: auto; }
+  .aw-view-awford .aw-app, .aw-view-awford .aw-work { display: block; height: auto; background: #fff; }
+  .aw-view-awford .aw-titlebar, .aw-view-awford .aw-ribbon, .aw-view-awford .aw-status, .wd-find, .wd-imgbar { display: none !important; }
+  .wd-canvas { overflow: visible; padding: 0; background: none; }
+  .wd-page { width: auto !important; min-height: 0 !important; padding: 0 !important; box-shadow: none; zoom: 1 !important; background-image: none; }
+  .wd-page hr.wd-pagebreak { break-after: page; border: 0; margin: 0; visibility: hidden; }
+}
