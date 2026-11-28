@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ashcode"
+version = "0.1.0"
+description = "AshCode: a local, Claude Code-style coding agent, with AshAI to run open MoE models on your PC through colibri"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []          # standard library only
+
+[project.scripts]
+ashcode = "ashcode.cli:main"
+ashai = "ashai.cli:main"
+
+[tool.setuptools]
+packages = ["ashcode", "ashcode.tools", "ashai"]

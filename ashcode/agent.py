@@ -1,0 +1,455 @@
+"""The agent loop: ask the model, run the tools it calls, repeat until it answers."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from .config import Config
+from .llm import AssistantTurn, ChatClient, InterruptedTurn, LLMError, ToolCall, extract_text_tool_calls
+from .permissions import ASK_ALWAYS, ASK_YES, Permissions
+from .prompts import COMPACT_PROMPT, build_system_prompt
+from .tools import ToolContext, ToolError, ToolRegistry, ToolResult, truncate
+from .tools.shell import pick_shell
+from .ui import UI
+
+CHARS_PER_TOKEN = 3.5
+
+
+class ToolBlockFilter:
+    """Hides <tool_call>...</tool_call> blocks from streamed text (text tool mode)."""
+
+    OPEN, CLOSE = "<tool_call>", "</tool_call>"
+
+    def __init__(self, forward: Callable[[str, Any], None]):
+        self.forward = forward
+        self.buffer = ""
+        self.inside = False
+
+    def __call__(self, kind: str, data: Any) -> None:
+        if kind != "text":
+            self.forward(kind, data)
+            return
+        self.buffer += data
+        out = ""
+        while self.buffer:
+            tag = self.CLOSE if self.inside else self.OPEN
+            at = self.buffer.find(tag)
+            if at >= 0:
+                if not self.inside:
+                    out += self.buffer[:at]
+                self.buffer = self.buffer[at + len(tag):]
+                self.inside = not self.inside
+                if not self.inside:
+                    self.forward("tool", "")
+                continue
+            # Keep a tail that could be the start of the tag.
+            keep = 0
+            for n in range(min(len(tag) - 1, len(self.buffer)), 0, -1):
+                if tag.startswith(self.buffer[-n:]):
+                    keep = n
+                    break
+            if not self.inside:
+                out += self.buffer[: len(self.buffer) - keep]
+            self.buffer = self.buffer[len(self.buffer) - keep:] if keep else ""
+            break
+        if out:
+            self.forward("text", out)
+
+
+class Agent:
+    def __init__(self, config: Config, client: ChatClient, registry: ToolRegistry,
+                 permissions: Permissions, ui: UI, ctx: ToolContext):
+        self.config = config
+        self.client = client
+        self.registry = registry
+        self.permissions = permissions
+        self.ui = ui
+        self.ctx = ctx
+        self.messages: List[Dict[str, Any]] = []
+        mode = str(config.get("tool_mode", "auto")).lower()
+        self.tool_mode = "text" if mode == "text" else "native"
+        self.tool_mode_locked = mode in ("text", "native")
+        self.thinking: Optional[bool] = config.get("thinking")
+        self.context_window = int(config.get("context_window") or 0)
+        self.usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
+        self._usage_mark: Tuple[int, int] = (0, 0)   # (messages counted, tokens)
+        self._recent_calls: List[str] = []
+        self.last_error: Optional[str] = None
+        self.system_prompt = ""
+        self.on_save: Optional[Callable[[], None]] = None
+        self.rebuild_system_prompt()
+
+    # ------------------------------------------------------------------
+    # setup
+    # ------------------------------------------------------------------
+    def rebuild_system_prompt(self) -> None:
+        kind, _ = pick_shell(self.ctx.shell)
+        text_tools = self.registry.schemas() if self.tool_mode == "text" else None
+        self.system_prompt = build_system_prompt(
+            self.ctx.cwd, self.ctx.project_root, self.config.home, kind,
+            self.client.model, text_tools)
+
+    def detect_context_window(self) -> int:
+        if not self.context_window:
+            self.context_window = self.client.context_length() or 32768
+        return self.context_window
+
+    def reset(self) -> None:
+        self.messages = []
+        self._usage_mark = (0, 0)
+        self._recent_calls = []
+        self.ctx.todos = []
+        self.ctx.read_files.clear()
+
+    def _options(self) -> Dict[str, Any]:
+        opts: Dict[str, Any] = {
+            "temperature": self.config.get("temperature"),
+            "max_tokens": self.config.get("max_tokens"),
+        }
+        if self.thinking is not None:
+            opts["enable_thinking"] = bool(self.thinking)
+        model = (self.client.model or "").lower()
+        if "qwen3.6" in model or "qwen36" in model:
+            # Send past reasoning back so colibri's KV prefix cache can reuse it.
+            opts["preserve_thinking"] = True
+        return opts
+
+    def _wire_messages(self) -> List[Dict[str, Any]]:
+        return [{"role": "system", "content": self.system_prompt}] + self.messages
+
+    # ------------------------------------------------------------------
+    # token accounting
+    # ------------------------------------------------------------------
+    def estimate_tokens(self) -> int:
+        counted, tokens = self._usage_mark
+        if tokens and counted <= len(self.messages):
+            extra = json.dumps(self.messages[counted:], ensure_ascii=False)
+            return tokens + int(len(extra) / CHARS_PER_TOKEN)
+        text = self.system_prompt + json.dumps(self.messages, ensure_ascii=False)
+        if self.tool_mode == "native":
+            text += json.dumps(self.registry.schemas())
+        return int(len(text) / CHARS_PER_TOKEN)
+
+    def _record_usage(self, turn: AssistantTurn) -> None:
+        usage = turn.usage or {}
+        prompt = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        self.usage_total["prompt_tokens"] += prompt
+        self.usage_total["completion_tokens"] += completion
+        if prompt:
+            self._usage_mark = (len(self.messages), prompt + completion)
+
+    # ------------------------------------------------------------------
+    # the loop
+    # ------------------------------------------------------------------
+    def run(self, user_text: str) -> str:
+        """One user message, as many model calls and tool runs as it takes."""
+        self.detect_context_window()
+        self._maybe_compact()
+        self.messages.append({"role": "user", "content": user_text})
+        self._recent_calls = []
+        self.last_error = None
+        final_text = ""
+        max_turns = int(self.config.get("max_turns") or 60)
+        try:
+            for _ in range(max_turns):
+                self._maybe_compact(mid_task=True)
+                try:
+                    turn = self._call_model()
+                except InterruptedTurn as stop:
+                    self.ui.end_turn()
+                    partial = stop.turn.content.strip()
+                    if partial:
+                        self.messages.append({"role": "assistant", "content": partial})
+                    self.messages.append({"role": "user", "content": "[Request interrupted by user]"})
+                    self.ui.warn("  ⎿  Interrupted. What should AshCode do instead?")
+                    return partial
+                except LLMError as error:
+                    self.ui.end_turn()
+                    self.last_error = str(error)
+                    self.ui.error(f"  ⎿  Model error: {error}")
+                    self._drop_dangling_user()
+                    return ""
+                self.ui.end_turn()
+                calls = turn.tool_calls
+                content = turn.content
+                if self.tool_mode == "text" or (not calls and "<tool_call>" in content):
+                    content, text_calls = extract_text_tool_calls(content)
+                    if text_calls and not calls:
+                        calls = text_calls
+                        if self.tool_mode == "native":
+                            turn.content, turn.tool_calls = content, calls
+                message = self._assistant_message(turn, calls)
+                self.messages.append(message)
+                self._record_usage(turn)
+                if not calls:
+                    final_text = content.strip()
+                    if turn.finish_reason == "length":
+                        self.ui.warn("  ⎿  The answer hit the token limit; say 'continue' for the rest.")
+                    break
+                if not self._run_tools(calls):
+                    return final_text
+            else:
+                self.ui.warn(f"  ⎿  Stopped after {max_turns} model calls (max_turns). Say 'continue' to go on.")
+        finally:
+            if self.on_save:
+                try:
+                    self.on_save()
+                except Exception:
+                    pass
+        return final_text
+
+    def _assistant_message(self, turn: AssistantTurn, calls: List[ToolCall]) -> Dict[str, Any]:
+        if self.tool_mode == "text":
+            # Keep the raw text, tool_call blocks included: the model sees its own calls.
+            message: Dict[str, Any] = {"role": "assistant", "content": turn.content}
+        else:
+            turn.tool_calls = calls
+            message = turn.to_message()
+        if turn.reasoning:
+            message["reasoning_content"] = turn.reasoning
+        return message
+
+    def _drop_dangling_user(self) -> None:
+        if self.messages and self.messages[-1].get("role") == "user":
+            self.messages.pop()
+
+    def _call_model(self) -> AssistantTurn:
+        attempts = 0
+        while True:
+            attempts += 1
+            tools = self.registry.schemas() if self.tool_mode == "native" else None
+            on_event = ToolBlockFilter(self.ui.on_event)
+            self.ui.begin_turn()
+            try:
+                return self.client.chat(self._wire_messages(), tools=tools,
+                                        options=self._options(), on_event=on_event)
+            except LLMError as error:
+                self.ui.end_turn()
+                if error.tools_rejected and self.tool_mode == "native" and not self.tool_mode_locked:
+                    self.ui.warn("  ⎿  The server refused native tool calls; switching to text tool calls.")
+                    self.tool_mode = "text"
+                    self.tool_mode_locked = True
+                    self._convert_history_to_text()
+                    self.rebuild_system_prompt()
+                    continue
+                if error.context_exceeded:
+                    if len(self.messages) < 3:
+                        raise LLMError(
+                            f"{error} -- even AshCode's instructions and tools do not fit this model's "
+                            "context; restart the server with a larger one (e.g. `ashai start --ctx 32768`)",
+                            error.status, error.body) from None
+                    if attempts <= 2:
+                        self.ui.warn("  ⎿  The conversation no longer fits the model's context; compacting.")
+                        if self.compact(mid_task=True):
+                            continue
+                raise
+
+    # ------------------------------------------------------------------
+    # tools
+    # ------------------------------------------------------------------
+    def _run_tools(self, calls: List[ToolCall]) -> bool:
+        """Run each call, append the results. False when the user stopped the task."""
+        results: List[Tuple[ToolCall, str]] = []
+        stopped = False
+        for index, call in enumerate(calls):
+            if stopped:
+                results.append((call, "Not run: the user interrupted the task."))
+                continue
+            try:
+                text, keep_going = self._execute(call)
+            except KeyboardInterrupt:
+                self.ui.warn("  ⎿  Interrupted by the user.")
+                text, keep_going = "Interrupted by the user.", False
+            results.append((call, text))
+            if not keep_going:
+                stopped = True
+        self._append_tool_results(results)
+        if stopped:
+            self.messages.append({"role": "user", "content": "[Request interrupted by user]"})
+        return not stopped
+
+    def _append_tool_results(self, results: List[Tuple[ToolCall, str]]) -> None:
+        if self.tool_mode == "native":
+            for call, text in results:
+                self.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
+                                      "content": text})
+        else:
+            blocks = [f'<tool_response name="{call.name}">\n{text}\n</tool_response>'
+                      for call, text in results]
+            self.messages.append({"role": "user", "content": "\n".join(blocks)})
+
+    def _execute(self, call: ToolCall) -> Tuple[str, bool]:
+        """Run one call. Returns (result text for the model, keep going)."""
+        tool = self.registry.get(call.name)
+        if tool is None:
+            self.ui.tool_call(f"{call.name}(?)")
+            self.ui.tool_result(f"unknown tool {call.name}", is_error=True)
+            return (f"Error: there is no tool named {call.name!r}. Available: "
+                    f"{', '.join(self.registry.names())}.", True)
+        try:
+            args = call.parsed_arguments()
+        except ValueError as error:
+            self.ui.tool_call(f"{tool.name}(...)")
+            self.ui.tool_result("invalid arguments", is_error=True)
+            return f"Error: {error}. Send the arguments as a JSON object.", True
+        call.name = tool.name
+        self.ui.tool_call(tool.label(args))
+
+        signature = tool.name + json.dumps(args, sort_keys=True)
+        self._recent_calls.append(signature)
+        if self._recent_calls[-3:] == [signature] * 3:
+            self.ui.tool_result("repeated call skipped", is_error=True)
+            return ("Error: you have made this exact call three times in a row. Stop repeating it: "
+                    "change approach or tell the user what is blocking you.", True)
+
+        decision, reason = self.permissions.decide(tool, args, self.ctx)
+        if decision == "deny":
+            self.ui.tool_result(f"denied: {reason}", is_error=True)
+            return f"Permission denied: {reason}.", True
+        if decision == "ask":
+            preview = None
+            try:
+                preview = tool.preview(args, self.ctx)
+            except Exception:
+                preview = None
+            rule = self.permissions.always_rule_for(tool, args)
+            always_text = (f"don't ask again for {rule} in this project" if rule
+                           else "accept all edits this session")
+            answer, feedback = self.ui.ask_permission(tool.label(args), preview, always_text)
+            if answer == ASK_ALWAYS:
+                self.ui.info("  " + self.permissions.remember(tool, args))
+            elif answer != ASK_YES:
+                self.ui.tool_result("rejected by the user", is_error=True)
+                if feedback and not feedback.startswith("not allowed in non-interactive"):
+                    return (f"The user rejected this call and said: {feedback}", True)
+                if feedback:
+                    return (f"Permission denied: {feedback}", True)
+                return ("The user rejected this call. Stop and wait for their instructions.", False)
+
+        try:
+            result = tool.run(args, self.ctx)
+        except ToolError as error:
+            result = ToolResult(f"Error: {error}", str(error), is_error=True)
+        except KeyboardInterrupt:
+            raise
+        except Exception as error:  # a bug or an OS error: report it, keep the session alive
+            result = ToolResult(f"Error: {type(error).__name__}: {error}", f"{type(error).__name__}: {error}",
+                                is_error=True)
+        self.ui.tool_result(result.summary or ("error" if result.is_error else "done"),
+                            is_error=result.is_error, display=result.display,
+                            kind="todo" if tool.name == "todo_write" else "")
+        return truncate(result.output, self.ctx.output_limit), True
+
+    # ------------------------------------------------------------------
+    # context management
+    # ------------------------------------------------------------------
+    def _maybe_compact(self, mid_task: bool = False) -> None:
+        # Nothing worth summarizing yet (the system prompt alone can be most of a small window).
+        if not self.config.get("auto_compact", True) or len(self.messages) < 3:
+            return
+        window = self.detect_context_window()
+        threshold = float(self.config.get("compact_threshold") or 0.8)
+        if self.estimate_tokens() > window * threshold:
+            self.ui.info(f"  (context {self.estimate_tokens()}/{window} tokens: compacting the conversation)")
+            self.compact(mid_task=mid_task)
+
+    def compact(self, focus: Optional[str] = None, mid_task: bool = False) -> bool:
+        """Replace the history with a model-written summary."""
+        if not self.messages:
+            return False
+        instruction = COMPACT_PROMPT + (f"\nFocus on: {focus}" if focus else "")
+        summary = ""
+        # First try with the history as the engine already holds it (only the
+        # request is new, so the KV cache is reused); then from a trimmed transcript.
+        attempts = [self._wire_messages() + [{"role": "user", "content": instruction}],
+                    [{"role": "system", "content": "You summarize coding sessions."},
+                     {"role": "user", "content": self._transcript(self.detect_context_window() // 2)
+                      + "\n\n" + instruction}]]
+        for messages in attempts:
+            try:
+                self.ui.begin_turn("Compacting")
+                tools = self.registry.schemas() if self.tool_mode == "native" and messages is attempts[0] else None
+                turn = self.client.chat(messages, tools=tools, options=self._options())
+                self.ui.end_turn()
+                summary = extract_text_tool_calls(turn.content)[0].strip()
+                if summary:
+                    break
+            except (LLMError, InterruptedTurn):
+                self.ui.end_turn()
+                continue
+        if not summary:
+            # Last resort: keep only the most recent messages that fit.
+            keep: List[Dict[str, Any]] = []
+            budget = self.detect_context_window() * CHARS_PER_TOKEN * 0.4
+            for message in reversed(self.messages):
+                size = len(json.dumps(message))
+                if budget - size < 0:
+                    break
+                budget -= size
+                keep.insert(0, message)
+            while keep and keep[0].get("role") != "user":
+                keep.pop(0)
+            if not keep or len(keep) == len(self.messages):
+                return False
+            self.messages = keep
+            self._usage_mark = (0, 0)
+            self.ui.warn("  ⎿  Could not summarize; kept only the most recent messages.")
+            return True
+        note = ("This session continues an earlier conversation that ran out of context. "
+                "Summary of it:\n<summary>\n" + summary + "\n</summary>")
+        if mid_task:
+            note += "\nContinue the current task from where it stopped."
+        self.messages = [{"role": "user", "content": note}]
+        if not mid_task:
+            self.messages.append({"role": "assistant", "content": "Understood. I have the context from the summary."})
+        self._usage_mark = (0, 0)
+        self.ctx.read_files.clear()
+        self.ui.info(f"  (compacted: ~{self.estimate_tokens()} tokens now)")
+        return True
+
+    def _transcript(self, max_tokens: int) -> str:
+        lines = []
+        for m in self.messages:
+            role = m.get("role")
+            content = m.get("content") or ""
+            if m.get("tool_calls"):
+                calls = ", ".join(f"{c['function']['name']}({c['function']['arguments'][:300]})"
+                                  for c in m["tool_calls"])
+                content = (content + f"\n[called: {calls}]").strip()
+            if role == "tool":
+                content = truncate(content, 1500)
+            lines.append(f"{role.upper()}: {content}")
+        text = "\n\n".join(lines)
+        limit = int(max_tokens * CHARS_PER_TOKEN)
+        if len(text) > limit:
+            text = "[earlier part omitted]\n" + text[-limit:]
+        return "Conversation transcript:\n" + text
+
+    def _convert_history_to_text(self) -> None:
+        """Rewrite native tool messages as text blocks (after a switch to text mode)."""
+        out: List[Dict[str, Any]] = []
+        pending: List[str] = []
+        for m in self.messages:
+            if m.get("role") == "tool":
+                pending.append(f'<tool_response name="{m.get("name", "")}">\n{m.get("content", "")}\n</tool_response>')
+                continue
+            if pending:
+                out.append({"role": "user", "content": "\n".join(pending)})
+                pending = []
+            if m.get("role") == "assistant" and m.get("tool_calls"):
+                blocks = []
+                for c in m["tool_calls"]:
+                    try:
+                        args = json.loads(c["function"]["arguments"] or "{}")
+                    except ValueError:
+                        args = {}
+                    blocks.append("<tool_call>\n" + json.dumps({"name": c["function"]["name"], "arguments": args})
+                                  + "\n</tool_call>")
+                out.append({"role": "assistant", "content": ((m.get("content") or "") + "\n" + "\n".join(blocks)).strip()})
+            else:
+                out.append(m)
+        if pending:
+            out.append({"role": "user", "content": "\n".join(pending)})
+        self.messages = out

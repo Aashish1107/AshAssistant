@@ -1,0 +1,172 @@
+"""Settings: defaults, user file, project files, environment and CLI flags.
+
+Precedence (later wins):
+  built-in defaults
+  ~/.ashcode/settings.json              (user)
+  <project>/.ash/settings.json          (project, meant to be committed)
+  <project>/.ash/settings.local.json    (project, personal; "always allow" rules land here)
+  ASHCODE_* environment variables
+  command-line flags
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+DEFAULTS: Dict[str, Any] = {
+    # Where the model lives. colibri's `coli serve` listens here by default.
+    "base_url": "http://127.0.0.1:8000/v1",
+    "api_key": "local",
+    "model": "",                 # empty: the first model the server lists
+    # "native": OpenAI `tools`; "text": tools described in the prompt and parsed
+    # from <tool_call> blocks; "auto": native, falling back to text if refused.
+    "tool_mode": "auto",
+    "permission_mode": "default",   # default | accept-edits | plan | yolo
+    "permissions": {"allow": [], "deny": []},
+    "max_turns": 60,             # model calls per user message
+    "temperature": None,         # None: the server's default (colibri tunes it per model)
+    "max_tokens": None,          # None: the server's ceiling
+    "thinking": None,            # None: the model's default; True/False forces it
+    "show_thinking": True,
+    "context_window": 0,         # 0: ask the server (/v1/models context_length)
+    "auto_compact": True,
+    "compact_threshold": 0.80,
+    "tool_output_limit": 30000,  # characters of one tool result kept in context
+    "shell": "auto",             # auto | bash | sh | powershell | cmd
+    "request_timeout": 3600,     # seconds; a local prefill can take minutes
+    "auto_start_local_ai": True, # start colibri when the local server is down
+    "local_ai": {
+        "memory_profile": "balanced",   # lean | balanced | speed (see ashai.memory)
+        "colibri_dir": "",              # empty: ~/.ashcode/colibri
+        "models_dir": "",               # empty: colibri's default (~/colibri-models)
+    },
+}
+
+PERMISSION_MODES = ("default", "accept-edits", "plan", "yolo")
+
+
+def ash_home() -> Path:
+    """~/.ashcode, or $ASHCODE_HOME."""
+    home = os.environ.get("ASHCODE_HOME")
+    path = Path(home).expanduser() if home else Path.home() / ".ashcode"
+    return path
+
+
+def find_project_root(start: Optional[Path] = None) -> Path:
+    """The nearest folder above `start` holding .ash, ASH.md or .git; else `start`."""
+    start = (start or Path.cwd()).resolve()
+    for folder in [start, *start.parents]:
+        if (folder / ".ash").is_dir() or (folder / "ASH.md").is_file() or (folder / ".git").exists():
+            return folder
+    return start
+
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        print(f"warning: ignoring {path}: {error}")
+        return {}
+
+
+def _merge(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
+    """Deep-merge `extra` into `base`. Permission lists are concatenated."""
+    out = copy.deepcopy(base)
+    for key, value in extra.items():
+        if key == "permissions" and isinstance(value, dict):
+            perms = out.setdefault("permissions", {"allow": [], "deny": []})
+            for kind in ("allow", "deny"):
+                for rule in value.get(kind, []) or []:
+                    if rule not in perms.setdefault(kind, []):
+                        perms[kind].append(rule)
+        elif isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+class Config:
+    def __init__(self, data: Dict[str, Any], project_root: Path):
+        self.data = data
+        self.project_root = project_root
+
+    def __getitem__(self, key: str) -> Any:
+        return self.data[key]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self.data[key] = value
+
+    @property
+    def home(self) -> Path:
+        return ash_home()
+
+    @property
+    def local_settings_path(self) -> Path:
+        return self.project_root / ".ash" / "settings.local.json"
+
+    def add_allow_rule(self, rule: str) -> None:
+        """Persist an "always allow" rule for this project."""
+        perms = self.data.setdefault("permissions", {"allow": [], "deny": []})
+        if rule not in perms.setdefault("allow", []):
+            perms["allow"].append(rule)
+        path = self.local_settings_path
+        local = _read_json(path)
+        local_perms = local.setdefault("permissions", {})
+        allow = local_perms.setdefault("allow", [])
+        if rule not in allow:
+            allow.append(rule)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(local, handle, indent=2)
+            handle.write("\n")
+
+
+def save_user_setting(key: str, value: Any) -> Path:
+    """Write one key into ~/.ashcode/settings.json (used by `ashai` after an install)."""
+    path = ash_home() / "settings.json"
+    data = _read_json(path)
+    if isinstance(value, dict) and isinstance(data.get(key), dict):
+        data[key] = _merge(data[key], value)
+    else:
+        data[key] = value
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    return path
+
+
+def load_config(overrides: Optional[Dict[str, Any]] = None, cwd: Optional[Path] = None) -> Config:
+    root = find_project_root(cwd)
+    data = copy.deepcopy(DEFAULTS)
+    for path in (ash_home() / "settings.json",
+                 root / ".ash" / "settings.json",
+                 root / ".ash" / "settings.local.json"):
+        data = _merge(data, _read_json(path))
+    env_map = {
+        "ASHCODE_BASE_URL": "base_url",
+        "ASHCODE_API_KEY": "api_key",
+        "ASHCODE_MODEL": "model",
+        "ASHCODE_TOOL_MODE": "tool_mode",
+        "ASHCODE_PERMISSION_MODE": "permission_mode",
+    }
+    for env, key in env_map.items():
+        if os.environ.get(env):
+            data[key] = os.environ[env]
+    if overrides:
+        data = _merge(data, {k: v for k, v in overrides.items() if v is not None})
+    if data.get("permission_mode") not in PERMISSION_MODES:
+        data["permission_mode"] = "default"
+    return Config(data, root)

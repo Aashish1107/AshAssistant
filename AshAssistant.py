@@ -1,3 +1,5 @@
+import os
+import platform
 import re
 
 class Ash:
@@ -63,12 +65,47 @@ class Ash:
     def generate_shell_command(self, text, tags, tagsWithArguments, index=0):
         """
         Generates a shell command based on the input text.
+        Known phrases are mapped directly; anything else is translated by the
+        local AI (the model AshCode uses, served by colibri).
         """
-        # Example: You can customize this logic to map commands to shell commands
         if text.startswith("list files"):
-            self.commands[index]="dir"
-        else:
-            return f"echo 'Couldnt Generate command for {text}'"
+            self.commands[index] = "dir" if os.name == "nt" else "ls"
+            return self.commands[index]
+        request = " ".join([text] + tags + [t.strip() for t in tagsWithArguments]).strip()
+        command = self.ai_translate(request)
+        if not command:
+            command = f"echo Couldnt generate a command for: {text}"
+        self.commands[index] = command
+        return command
+
+    def ai_translate(self, request):
+        """Ask the local model for one shell command. Returns None when no model answers."""
+        try:
+            from ashcode.config import load_config
+            from ashcode.llm import ChatClient, LLMError
+            from ashcode.tools.shell import pick_shell
+        except ImportError:
+            return None
+        config = load_config()
+        client = ChatClient(config["base_url"], config.get("api_key", "local"), config.get("model", ""),
+                            timeout=600)
+        shell, _ = pick_shell(config.get("shell", "auto"))
+        system_os = {"nt": "Windows"}.get(os.name, platform.system())
+        messages = [
+            {"role": "system", "content": (
+                f"You translate requests into a single {shell} command for {system_os}. "
+                "Reply with the command only: no explanation, no code fences. "
+                "Prefer safe, read-only commands when the request allows it.")},
+            {"role": "user", "content": request},
+        ]
+        try:
+            answer = client.complete_text(messages, options={"temperature": 0.1, "max_tokens": 200,
+                                                             "enable_thinking": False})
+        except (LLMError, Exception):
+            return None
+        answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
+        answer = re.sub(r"^```\w*\s*|\s*```$", "", answer).strip()
+        return answer.splitlines()[0].strip() if answer else None
     def get_command(self, command):
         n_ashCommands=self.process_command(command)
         for i in n_ashCommands:
@@ -81,10 +118,4 @@ class Ash:
 if __name__ == "__main__":
     ash = Ash()
     input_text = "ash list files | grep .py"
-    command, tags = ash.process_command(input_text)
-    if command:
-        shell_command = ash.generate_shell_command(command)
-        print(f"Shell Command: {shell_command}")
-        print(f"Tags: {tags}")
-    else:
-        print("No valid Ash command detected.")
+    print(f"Shell Command: {ash.get_command(input_text)}")
