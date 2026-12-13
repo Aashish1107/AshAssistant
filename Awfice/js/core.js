@@ -624,13 +624,13 @@
       select,
       setActive(id, on) { const c = controls[id]; if (c) { c.classList.toggle('aw-on', !!on); c.setAttribute('aria-pressed', String(!!on)); } },
       setDisabled(id, off) { const c = controls[id]; if (c) c.disabled = !!off; },
-      setValue(id, v) {
+      setValue(id, v, label) {
         const c = controls[id];
         if (!c) return;
         if (c.tagName === 'SELECT') {
           if (![...c.options].some((op) => op.value === String(v))) {
             const extra = c.querySelector('option[data-extra]') || c.appendChild(h('option', { 'data-extra': '1' }));
-            extra.value = String(v); extra.textContent = String(v);
+            extra.value = String(v); extra.textContent = label || String(v);
           }
           c.value = String(v);
         } else if (c._setColor) c._setColor(v);
@@ -826,6 +826,7 @@
         const file = input.files && input.files[0];
         input.remove();
         if (!file) return resolve(null);
+        if (o.raw) return resolve({ file, name: file.name });
         const reader = new FileReader();
         reader.onload = () => resolve({ file, name: file.name, data: reader.result });
         reader.onerror = () => { toast('That file could not be read.', { kind: 'error' }); resolve(null); };
@@ -835,6 +836,61 @@
       document.body.append(input);
       input.click();
     });
+  }
+
+  /* ================================================================ Opening files
+     Every "open from your computer" path ends here: the file is read as
+     text or bytes, handed to the app that understands it, saved, opened. */
+
+  const IMPORT_TYPES = {
+    awfd: 'awford', docx: 'awford', docm: 'awford', dotx: 'awford', dotm: 'awford', doc: 'awford',
+    html: 'awford', htm: 'awford', txt: 'awford', md: 'awford',
+    awfx: 'awfxel', xlsx: 'awfxel', xlsm: 'awfxel', xltx: 'awfxel', xltm: 'awfxel', xls: 'awfxel', csv: 'awfxel', tsv: 'awfxel',
+    awfp: 'awferpoint',
+  };
+  const BINARY_TYPES = /^(docx|docm|dotx|dotm|doc|xlsx|xlsm|xltx|xltm|xls)$/;
+  const IMPORT_ACCEPT = {
+    awford: '.awfd,.docx,.docm,.dotx,.doc,.html,.htm,.txt,.md,.json',
+    awfxel: '.awfx,.xlsx,.xlsm,.xltx,.xls,.csv,.tsv,.json',
+    awferpoint: '.awfp,.json',
+  };
+  IMPORT_ACCEPT.all = [...new Set(Object.values(IMPORT_ACCEPT).join(',').split(','))].join(',');
+
+  async function importFile(file) {
+    const name = file.name || 'Untitled';
+    const ext = (name.includes('.') ? name.split('.').pop() : '').toLowerCase();
+    let data;
+    try { data = BINARY_TYPES.test(ext) ? await file.arrayBuffer() : await file.text(); }
+    catch (e) { toast('That file couldn’t be read.', { kind: 'error' }); return null; }
+    let type = IMPORT_TYPES[ext];
+    if (ext === 'json') {
+      try { type = { awford: 'awford', awfxel: 'awfxel', awferpoint: 'awferpoint' }[JSON.parse(data).format] || null; } catch (e) { type = null; }
+    }
+    if (!type || !modules[type]) {
+      toast(ext === 'pptx' || ext === 'ppt'
+        ? 'AwferPoint can’t open PowerPoint files yet.'
+        : 'Awfice can’t open ' + (ext ? '.' + ext : 'this kind of') + ' files yet.', { kind: 'error' });
+      return null;
+    }
+    const size = data.byteLength || data.length || 0;
+    if (size > 400000) toast('Opening ' + name + '…', { timeout: 1600 });
+    let result;
+    try {
+      result = await modules[type].importData(name, data);
+    } catch (e) {
+      if (!(e && e.friendly)) console.error(e);
+      toast(e && e.friendly ? e.message : 'That file couldn’t be opened. It may be damaged or in a format Awfice doesn’t understand.', { kind: 'error', timeout: 8000 });
+      return null;
+    }
+    if (!result || !result.content) {
+      toast('That file couldn’t be opened. It may be damaged or in a format Awfice doesn’t understand.', { kind: 'error' });
+      return null;
+    }
+    const meta = store.create(type, result.name || name.replace(/\.[^.]+$/, ''), result.content);
+    openDoc(type, meta.id);
+    const notes = result.notes || [];
+    toast(['Opened ' + name + ' in ' + APPS[type].name + '.'].concat(notes).join('\n'), { timeout: notes.length ? 9000 : 2800 });
+    return meta;
   }
 
   /* Sets the @page rule for this print job, then opens the print dialog. */
@@ -877,7 +933,9 @@
         const val = attr.value.trim().toLowerCase();
         if (name.startsWith('on') || name === 'contenteditable' || name === 'srcdoc') n.removeAttribute(attr.name);
         else if ((name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action') && /^(javascript|vbscript|data:text\/html)/.test(val)) n.removeAttribute(attr.name);
-        else if (name === 'class' && /^(Mso|xl|aw-|wd-|pp-)/.test(attr.value)) n.removeAttribute('class');
+        // Classes from other apps and Awfice's own UI states; Awford's own
+        // content classes (page breaks, tables) are kept.
+        else if (name === 'class' && /^(Mso|xl)|(^|\s)(aw-|pp-|wd-img)/.test(attr.value)) n.removeAttribute('class');
       }
     });
     return doc.body.innerHTML;
@@ -1054,6 +1112,7 @@
     files: { download, pickFile, shrinkImage, safeFileName, printWith },
     sanitizeHTML,
     APPS, register, registered: (id) => modules[id], openDoc, newDoc, goHome, start,
+    importFile, IMPORT_ACCEPT,
   });
   // A live getter (Object.assign would copy only today's value).
   Object.defineProperty(Awfice, 'currentView', { get: () => currentView, enumerable: true });

@@ -23,7 +23,16 @@ Or serve the folder if you prefer a local URL: `python3 -m http.server -d Awfice
 
 - **Home** lists your recent files and offers templates for each app (blank, letter, meeting notes, budget, sales tracker, pitch deck, project update). The first run adds three sample files so there's something to explore.
 - **Saving is automatic.** Files live in your browser's local storage. Use **File → Download** in any app to keep a copy elsewhere.
-- **Opening files:** drag a file onto the home screen, or use *Open from your computer*. Awfice opens `.awfd`, `.awfx`, `.awfp`, `.html`, `.txt`, `.md`, `.csv` and `.tsv`.
+- **Opening files:** drag a file onto the home screen, or use *Open from your computer* (home screen or any app's File menu). Awfice opens Word `.docx` and Excel `.xlsx` files, plus `.awfd`, `.awfx`, `.awfp`, `.html`, `.txt`, `.md`, `.csv` and `.tsv`.
+
+### Opening Word and Excel files
+
+Everything happens in the browser; nothing is uploaded anywhere.
+
+- **Word (`.docx`, `.docm`, `.dotx`) → Awford.** Kept: headings and the Title, Quote and Code styles; bold, italic, underline, strikethrough, colours, highlights, fonts, sizes, superscript and subscript; bulleted and numbered lists, including nested ones; tables with merged cells and shading; links; pictures; page breaks; footnotes and endnotes (as numbered notes at the end); paper size, orientation and margins. Tracked changes are shown as accepted.
+- **Excel (`.xlsx`, `.xlsm`, `.xltx`) → Awfxel.** Kept: every sheet; values, dates and times; formulas, which keep calculating; named ranges (rewritten as the cells they point to); number formats including currency symbols and percentages; bold, italic, colours, fills, borders, alignment, wrapping and column widths.
+- **What isn't brought over** is listed in a note when the file opens: for example comments, headers and footers, charts, merged cells (their text stays in the top-left cell), and pictures in formats browsers can't show such as `.emf`. A formula that uses something Awfxel doesn't have yet (like `CONVERT`, whole-column references or table references) keeps the value Excel last calculated.
+- **Older formats:** binary `.doc` and `.xls` files, and password-protected files, can't be read. Awfice explains how to re-save them as `.docx` or `.xlsx`. A `.doc` or `.xls` that is really a web page (as some apps produce, including Awford's own `.doc` download) opens normally.
 
 ### Awford
 
@@ -64,11 +73,16 @@ Awfice/
   js/core.js          DOM helpers, icons, storage, dialogs, menus, ribbon, router
   js/home.js          home screen and file import
   js/formula.js       Awfxel formula engine (no DOM; also runs in Node)
+  js/zip.js           ZIP reader with its own DEFLATE decoder (also runs in Node)
+  js/ooxml.js         .docx → Awford and .xlsx → Awfxel converters
   js/awford.js        Awford
   js/awfxel.js        Awfxel
   js/awferpoint.js    AwferPoint
   tests/formula.test.js  unit tests for the formula engine
+  tests/zip.test.js      unit tests for the ZIP reader and decoder
   tests/e2e.test.js      browser tests (needs Playwright)
+  tests/import.test.js   browser tests for opening .docx and .xlsx files (needs Playwright)
+  tests/fixtures/        sample Word and Excel files, and the script that builds them
 ```
 
 Everything is plain JavaScript with no dependencies. The only network request is an optional Google Font for headings; Awfice works offline without it.
@@ -77,7 +91,15 @@ Everything is plain JavaScript with no dependencies. The only network request is
 
 ```sh
 node Awfice/tests/formula.test.js   # formula engine, no dependencies
+node Awfice/tests/zip.test.js       # ZIP reader and DEFLATE decoder, no dependencies
 node Awfice/tests/e2e.test.js       # drives all three apps in Chromium (requires Playwright)
+node Awfice/tests/import.test.js    # opens the Word and Excel fixtures in Chromium (requires Playwright)
+```
+
+The fixtures in `tests/fixtures/` are committed. To rebuild them you need python-docx, openpyxl, Pillow and LibreOffice:
+
+```sh
+python3 Awfice/tests/fixtures/make_fixtures.py
 ```
 
 ## Known limits
@@ -85,4 +107,5 @@ node Awfice/tests/e2e.test.js       # drives all three apps in Chromium (require
 - Files are stored per browser. Clearing site data removes them, so download anything important.
 - Awford has no true pagination: page boundaries are shown as guide lines, and printing paginates properly.
 - Awfxel doesn't support merged cells, whole-column references like `A:A`, or array formulas.
-- `.docx`, `.xlsx` and `.pptx` files can't be opened yet; use `.html`, `.csv` or the Awfice formats.
+- PowerPoint `.pptx` files can't be opened yet, and Awfice can't save back to `.docx` or `.xlsx` (Awford downloads a Word-compatible `.doc`; Awfxel downloads `.csv`).
+- Awfxel draws every cell, so very large imported sheets are trimmed to about 150,000 cells (around 15,000 rows of an 8-column sheet) to stay responsive. The note shown when the file opens says how many rows were kept.

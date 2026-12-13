@@ -481,6 +481,9 @@ button { cursor: pointer; }
   max-width: calc(100vw - 32px);
 }
 .aw-toast {
+  white-space: pre-line;
+  max-width: 560px;
+  line-height: 1.45;
   background: #1f2533;
   color: #f2f4f8;
   padding: 9px 16px;

@@ -10,6 +10,7 @@
   const HEAD_W = 46;
   const MIN_ROWS = 100;
   const MIN_COLS = 26;
+  const TALL_ROWS = 2000;
   // Validated categorical order (dataviz reference palette, light steps:
   // charts always sit on a white chart surface).
   const SERIES = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
@@ -60,7 +61,10 @@
         maxR = Math.max(maxR, p.r); maxC = Math.max(maxC, p.c);
       }
       s.rows = Math.max(s.rows || 0, MIN_ROWS, maxR + 20);
-      s.cols = Math.max(s.cols || 0, MIN_COLS, maxC + 2);
+      // Tall sheets (big imports) skip the empty padding columns so the
+      // grid stays quick to draw; Insert › Columns adds more.
+      const minCols = s.rows > TALL_ROWS ? Math.max(8, maxC + 3) : MIN_COLS;
+      s.cols = Math.max(s.cols || 0, minCols, maxC + 2);
     });
     b.active = Math.min(Math.max(0, b.active || 0), b.sheets.length - 1);
     return b;
@@ -157,28 +161,24 @@
     thead.append(hr);
     table.append(thead);
 
+    // One HTML string is much faster than creating each cell separately,
+    // which matters for big imported sheets.
     const tbody = document.createElement('tbody');
+    // Cells get their inner box only once they have something to show.
+    const cellsHTML = '<td></td>'.repeat(s.cols);
+    const parts = new Array(s.rows);
+    for (let r = 0; r < s.rows; r++) parts[r] = '<tr><th class="xl-rowh">' + (r + 1) + '</th>' + cellsHTML + '</tr>';
+    tbody.innerHTML = parts.join('');
     tds = [];
     rowHeads = [];
-    for (let r = 0; r < s.rows; r++) {
-      const tr = document.createElement('tr');
-      const th = document.createElement('th');
-      th.className = 'xl-rowh';
+    let r = 0;
+    for (let tr = tbody.firstElementChild; tr; tr = tr.nextElementSibling, r++) {
+      const th = tr.firstElementChild;
       th._r = r;
-      th.textContent = r + 1;
-      tr.append(th);
       rowHeads.push(th);
-      const row = [];
-      for (let c = 0; c < s.cols; c++) {
-        const td = document.createElement('td');
-        td._r = r; td._c = c;
-        const div = document.createElement('div');
-        div.className = 'xl-c';
-        td.append(div);
-        tr.append(td);
-        row.push(td);
-      }
-      tbody.append(tr);
+      const row = new Array(s.cols);
+      let c = 0;
+      for (let td = th.nextElementSibling; td; td = td.nextElementSibling, c++) { td._r = r; td._c = c; row[c] = td; }
       tds.push(row);
     }
     table.append(tbody);
@@ -253,8 +253,11 @@
     const text = d ? d.text : '';
     const sig = d ? text + '\u0001' + (d.cell.s ? JSON.stringify(s) : '') + '\u0001' + typeof d.v + (F.isErr(d.v) ? 'e' : '') + '\u0001' + spill : '';
     if (td._sig === sig) return;
+    // A brand-new cell that stays empty needs no styling at all.
+    if (td._sig === undefined && sig === '') { td._sig = ''; return; }
     td._sig = sig;
-    const div = td.firstChild;
+    let div = td.firstChild;
+    if (!div) { div = document.createElement('div'); div.className = 'xl-c'; td.append(div); }
     div.textContent = text;
     const st = td.style;
     st.fontWeight = s.b ? '700' : '';
@@ -2054,7 +2057,7 @@
         { label: 'Number', className: 'aw-group-rows', items: [
           { type: 'select', id: 'fmt', title: 'Number format', width: '118px', options: [
             { value: 'general', label: 'General' }, { value: 'number', label: 'Number' }, { value: 'currency', label: 'Currency' },
-            { value: 'percent', label: 'Percent' }, { value: 'date', label: 'Date' }, { value: 'datetime', label: 'Date & time' }, { value: 'text', label: 'Text' },
+            { value: 'percent', label: 'Percent' }, { value: 'date', label: 'Date' }, { value: 'time', label: 'Time' }, { value: 'datetime', label: 'Date & time' }, { value: 'text', label: 'Text' },
           ], onChange: (v) => setStyle({ fmt: v === 'general' ? null : v, dec: null }) },
           { type: 'break' },
           { icon: 'percent', title: 'Percent style', onClick: () => setStyle({ fmt: 'percent', dec: null }) },
@@ -2160,8 +2163,29 @@
     files.download(files.safeFileName(name) + '.awfx', JSON.stringify(content), 'application/json');
   }
 
-  function importData(name, text) {
+  /* HTML tables (some ".xls" files are web pages) become rows. */
+  function rowsFromHTML(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const table = doc.querySelector('table');
+    if (!table) return null;
+    return [...table.rows].map((tr) => [...tr.cells].map((td) => td.textContent.trim()));
+  }
+
+  async function importData(name, input) {
     const base = name.replace(/\.[^.]+$/, '');
+    let text = input;
+    if (input instanceof ArrayBuffer) {
+      const bytes = new Uint8Array(input);
+      const zipped = bytes[0] === 0x50 && bytes[1] === 0x4b;
+      if (zipped || window.AwfZip.isCompoundFile(bytes)) {
+        const r = window.AwfOOXML.xlsxToAwfxel(input);
+        return { name: base, content: normalizeBook(r.book), notes: r.notes };
+      }
+      text = new TextDecoder().decode(bytes);
+      const rows = /<table[\s>]/i.test(text) ? rowsFromHTML(text) : parseDelimited(text.replace(/^\ufeff/, ''), null);
+      if (!rows || !rows.length) return null;
+      return { name: base, content: bookFromRows(rows, base) };
+    }
     if (/\.(csv|tsv)$/i.test(name)) {
       const rows = parseDelimited(String(text).replace(/^﻿/, ''), /\.tsv$/i.test(name) ? '\t' : null);
       return { name: base, content: bookFromRows(rows, base) };
@@ -2173,12 +2197,8 @@
   }
 
   async function importIntoApp() {
-    const res = await files.pickFile('.awfx,.csv,.tsv,.json');
-    if (!res) return;
-    const result = importData(res.name, res.data);
-    if (!result) { ui.toast('That file couldn’t be opened.', { kind: 'error' }); return; }
-    const meta = store.create('awfxel', result.name, result.content);
-    Awfice.openDoc('awfxel', meta.id);
+    const res = await files.pickFile(Awfice.IMPORT_ACCEPT.awfxel, { raw: true });
+    if (res) Awfice.importFile(res.file);
   }
 
   function openFileMenu() {

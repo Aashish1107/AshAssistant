@@ -8,37 +8,10 @@
   let filter = 'all';
   let query = '';
 
-  const IMPORT_TYPES = {
-    awfd: 'awford', html: 'awford', htm: 'awford', txt: 'awford', md: 'awford',
-    awfx: 'awfxel', csv: 'awfxel', tsv: 'awfxel',
-    awfp: 'awferpoint',
-  };
-
   async function importAny() {
-    const res = await Awfice.files.pickFile('.awfd,.awfx,.awfp,.html,.htm,.txt,.md,.csv,.tsv,.json');
-    if (!res) return;
-    importFileData(res.name, res.data);
+    const res = await Awfice.files.pickFile(Awfice.IMPORT_ACCEPT.all, { raw: true });
+    if (res) Awfice.importFile(res.file);
   }
-
-  /* Routes a picked file to the app that understands it. */
-  function importFileData(name, text) {
-    let ext = (name.split('.').pop() || '').toLowerCase();
-    let type = IMPORT_TYPES[ext];
-    if (ext === 'json') {
-      try {
-        const fmt = JSON.parse(text).format;
-        type = { awford: 'awford', awfxel: 'awfxel', awferpoint: 'awferpoint' }[fmt];
-      } catch (e) { type = null; }
-    }
-    if (!type) { ui.toast('Awfice can’t open .' + ext + ' files yet.', { kind: 'error' }); return; }
-    const mod = Awfice.registered(type);
-    const result = mod.importData(name, text);
-    if (!result) { ui.toast('That file couldn’t be opened. It may be damaged or in another format.', { kind: 'error' }); return; }
-    const meta = store.create(type, result.name, result.content);
-    Awfice.openDoc(type, meta.id);
-    ui.toast('Opened ' + name + ' in ' + APPS[type].name);
-  }
-  Awfice.importFileData = importFileData;
 
   function mount(el) {
     root = el;
@@ -73,7 +46,7 @@
       h('section', { class: 'hm-recent', 'aria-labelledby': 'hm-recent-title' },
         h('div', { class: 'hm-recent-head' }, h('h2', { id: 'hm-recent-title' }, 'Recent files'), chips, search),
         listEl),
-      h('p', { class: 'hm-foot' }, 'Files are saved automatically in this browser. Download a copy from an app’s File menu to keep it somewhere else or share it.'))));
+      h('p', { class: 'hm-foot' }, 'Opens Word (.docx) and Excel (.xlsx) files as well as Awfice’s own. Files are saved automatically in this browser; download a copy from an app’s File menu to keep it somewhere else or share it.'))));
 
     // Drag a file anywhere on the home screen to open it.
     root.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
@@ -81,9 +54,7 @@
       const f = e.dataTransfer && e.dataTransfer.files[0];
       if (!f) return;
       e.preventDefault();
-      const r = new FileReader();
-      r.onload = () => importFileData(f.name, r.result);
-      r.readAsText(f);
+      Awfice.importFile(f);
     });
   }
 

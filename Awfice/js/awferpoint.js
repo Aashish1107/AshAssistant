@@ -1122,12 +1122,8 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
   }
 
   async function importIntoApp() {
-    const res = await files.pickFile('.awfp,.json');
-    if (!res) return;
-    const r = importData(res.name, res.data);
-    if (!r) { ui.toast('That file couldn’t be opened.', { kind: 'error' }); return; }
-    const meta = store.create('awferpoint', r.name, r.content);
-    Awfice.openDoc('awferpoint', meta.id);
+    const res = await files.pickFile(Awfice.IMPORT_ACCEPT.awferpoint, { raw: true });
+    if (res) Awfice.importFile(res.file);
   }
 
   function openFileMenu() {

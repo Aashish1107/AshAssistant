@@ -195,6 +195,25 @@ test('formatValue', () => {
   assert.strictEqual(F.formatValue(0.1 + 0.2, {}), '0.3');
   assert.strictEqual(F.formatValue(1234567, { fmt: 'number', dec: 0 }), '1,234,567');
 });
+test('unsupported formulas are detected', () => {
+  assert.strictEqual(F.unsupported('SUM(A1:A3)*2'), null);
+  assert.strictEqual(F.unsupported('IF(TRUE(),1,FALSE())'), null);
+  assert.strictEqual(F.unsupported('CONVERT(1,"km","m")'), 'CONVERT');
+  assert.strictEqual(F.unsupported('SUM(C:C)'), 'syntax');
+  assert.strictEqual(F.unsupported('TaxRate*2'), 'TAXRATE');
+  assert.strictEqual(F.unsupported('Table1[Total]'), 'syntax');
+});
+test('replaceNames swaps defined names', () => {
+  const names = { TAXRATE: 'Summary!$B$1', LIMIT: '500' };
+  assert.strictEqual(F.replaceNames('F2*TaxRate+limit', (n) => names[n] || null), 'F2*Summary!$B$1+500');
+  assert.strictEqual(F.replaceNames('SUM(A1:A3)+"TaxRate"', (n) => names[n] || null), 'SUM(A1:A3)+"TaxRate"');
+  assert.strictEqual(F.replaceNames('Other*2', (n) => names[n] || null), 'Other*2');
+});
+test('time and currency symbols', () => {
+  assert.strictEqual(F.formatValue(0.6041666666666666, { fmt: 'time' }), '2:30 PM');
+  assert.strictEqual(F.formatValue(1234.5, { fmt: 'currency', sym: '€' }), '€1,234.50');
+  assert.strictEqual(F.formatValue(-5, { fmt: 'currency', sym: 'CHF', dec: 0 }), '-5 CHF');
+});
 test('column names', () => {
   assert.strictEqual(F.indexToCol(0), 'A');
   assert.strictEqual(F.indexToCol(25), 'Z');

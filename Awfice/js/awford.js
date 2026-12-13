@@ -48,7 +48,7 @@
   let findState = { open: false, matches: [], index: -1 };
 
   function blankDoc(html) {
-    return { format: 'awford', version: 1, html: html || '<p><br></p>', page: { size: 'letter', orientation: 'portrait', margins: 'normal' }, zoom: 100, font: FONTS[0][1] };
+    return { format: 'awford', version: 1, html: html || '<p><br></p>', page: { size: 'letter', orientation: 'portrait', margins: 'normal' }, zoom: 100, font: FONTS[0][1], fontSize: 11 };
   }
 
   /* ================================================================ Selection helpers */
@@ -566,6 +566,7 @@
     st.padding = `${m.v}px ${m.hz}px`;
     st.setProperty('--page-h', hgt + 'px');
     st.fontFamily = doc.font || FONTS[0][1];
+    st.fontSize = (doc.fontSize || 11) + 'pt';
     dom.page.style.zoom = String(doc.zoom / 100);
     dom.zoomVal.textContent = doc.zoom + '%';
     fr.ribbon.setValue('pageSize', doc.page.size);
@@ -793,7 +794,7 @@
     const clean = Awfice.sanitizeHTML(dom.page.innerHTML).replace(/ class="wd-img-on"/g, '');
     const title = escapeHTML(session.meta.name);
     const page = `@page{size:${p.css} ${doc.page.orientation};margin:${m.v / 96}in ${m.hz / 96}in;}`;
-    const fontCss = `body{font-family:${doc.font || FONTS[0][1]};}`;
+    const fontCss = `body{font-family:${doc.font || FONTS[0][1]};font-size:${doc.fontSize || 11}pt;}`;
     if (forWord) {
       return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><title>${title}</title><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]--><style>${CONTENT_CSS}${fontCss}${page}</style></head><body>${clean}</body></html>`;
     }
@@ -836,9 +837,35 @@
     return out || '<p><br></p>';
   }
 
-  function importData(name, text) {
+  /* Picks Awford's stack for a font it knows, or builds one for others. */
+  function fontFromName(name) {
+    if (!name) return FONTS[0][1];
+    const known = FONTS.find((f) => f[0].toLowerCase() === name.toLowerCase());
+    if (known) return known[1];
+    const generic = /courier|consolas|mono/i.test(name) ? 'monospace' : /times|cambria|georgia|garamond|palatino|serif/i.test(name) ? 'serif' : '"Segoe UI", system-ui, sans-serif';
+    return `"${name.replace(/"/g, '')}", ${generic}`;
+  }
+  const fontLabel = (stack) => (FONTS.find((f) => f[1] === stack) || [String(stack).split(',')[0].replace(/["']/g, '')])[0];
+
+  async function importData(name, input) {
     const base = name.replace(/\.[^.]+$/, '');
-    const ext = (name.split('.').pop() || '').toLowerCase();
+    let ext = (name.split('.').pop() || '').toLowerCase();
+    let text = input;
+    if (input instanceof ArrayBuffer) {
+      const bytes = new Uint8Array(input);
+      const zipped = bytes[0] === 0x50 && bytes[1] === 0x4b;
+      if (zipped || window.AwfZip.isCompoundFile(bytes)) {
+        const r = await window.AwfOOXML.docxToAwford(input, { shrinkImage: files.shrinkImage });
+        const out = blankDoc(Awfice.sanitizeHTML(r.html));
+        out.page = Object.assign(out.page, r.page);
+        out.font = fontFromName(r.font);
+        out.fontSize = r.fontSize && r.fontSize >= 6 && r.fontSize <= 36 ? r.fontSize : 11;
+        return { name: base, content: out, notes: r.notes };
+      }
+      // A ".doc" that is really HTML or text (Awford's own .doc downloads are HTML).
+      text = new TextDecoder().decode(bytes);
+      ext = /<(html|body|p|div|table|h1)[\s>]/i.test(text) ? 'html' : 'txt';
+    }
     if (ext === 'awfd' || ext === 'json') {
       try {
         const d = JSON.parse(text);
@@ -846,6 +873,7 @@
         const out = blankDoc(Awfice.sanitizeHTML(d.html));
         if (d.page) out.page = Object.assign(out.page, d.page);
         if (d.font) out.font = d.font;
+        if (d.fontSize) out.fontSize = d.fontSize;
         return { name: base, content: out };
       } catch (e) { return null; }
     }
@@ -859,12 +887,8 @@
   }
 
   async function importIntoApp() {
-    const res = await files.pickFile('.awfd,.html,.htm,.txt,.md,.json');
-    if (!res) return;
-    const r = importData(res.name, res.data);
-    if (!r) { ui.toast('That file couldn’t be opened.', { kind: 'error' }); return; }
-    const meta = store.create('awford', r.name, r.content);
-    Awfice.openDoc('awford', meta.id);
+    const res = await files.pickFile(Awfice.IMPORT_ACCEPT.awford, { raw: true });
+    if (res) Awfice.importFile(res.file);
   }
 
   function printDoc() {
@@ -1114,7 +1138,7 @@
     if (findState.open) closeFind();
     fr.setName(session.meta.name);
     fr.setSaveState('saved');
-    fr.ribbon.setValue('docFont', doc.font || FONTS[0][1]);
+    fr.ribbon.setValue('docFont', doc.font || FONTS[0][1], fontLabel(doc.font || FONTS[0][1]));
     fr.ribbon.setActive('spell', true);
     dom.page.spellcheck = true;
     applyPage();

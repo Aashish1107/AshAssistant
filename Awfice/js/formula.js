@@ -1231,6 +1231,40 @@
     return '=' + out + body.slice(last);
   }
 
+  /* Why Awfxel can't evaluate a formula (text without the "="), or null
+     when it can: a syntax it doesn't know, a function it lacks, or a
+     defined name. Used when importing workbooks from other apps. */
+  function unsupported(src) {
+    let ast;
+    try { ast = parse(src); } catch (e) { return 'syntax'; }
+    let reason = null;
+    (function walk(n) {
+      if (!n || reason) return;
+      if (n.type === 'func' && !FN[n.name] && !LAZY[n.name]) reason = n.name;
+      else if (n.type === 'name') reason = n.name;
+      if (n.args) n.args.forEach(walk);
+      if (n.a) walk(n.a);
+      if (n.b) walk(n.b);
+    })(ast);
+    return reason;
+  }
+
+  /* Swaps defined names for what they stand for. `lookup(NAME)` returns
+     replacement text or null. `src` has no leading "=". */
+  function replaceNames(src, lookup) {
+    let toks;
+    try { toks = tokenize(src); } catch (e) { return src; }
+    let out = '', last = 0;
+    for (const t of toks) {
+      if (t.t !== 'name') continue;
+      const rep = lookup(t.v);
+      if (rep == null) continue;
+      out += src.slice(last, t.s) + rep;
+      last = t.e;
+    }
+    return last ? out + src.slice(last) : src;
+  }
+
   /* References in a formula, for highlighting while editing. */
   function references(formula) {
     if (!isFormula(formula)) return [];
@@ -1242,6 +1276,24 @@
   }
 
   /* ================================================================ Display formatting */
+
+  // Intl formatters are slow to create, so reuse one per decimal count.
+  const numberFormats = new Map();
+  const dateFormats = {};
+  function dateFmt(kind) {
+    if (!dateFormats[kind]) {
+      const opts = kind === 'date' ? { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }
+        : kind === 'time' ? { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }
+          : { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' };
+      dateFormats[kind] = new Intl.DateTimeFormat('en-US', opts);
+    }
+    return dateFormats[kind];
+  }
+  function fixed(n, d) {
+    let f = numberFormats.get(d);
+    if (!f) { f = new Intl.NumberFormat('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); numberFormats.set(d, f); }
+    return f.format(n);
+  }
 
   function formatValue(v, style, hint) {
     const s = style || {};
@@ -1256,12 +1308,13 @@
     switch (fmt) {
       case 'number': {
         const d = dec == null ? 2 : dec;
-        return v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+        return fixed(v, d);
       }
       case 'currency': {
         const d = dec == null ? 2 : dec;
-        const t = Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
-        return (v < 0 ? '-$' : '$') + t;
+        const t = fixed(Math.abs(v), d);
+        const sym = s.sym || '$';
+        return sym.length > 1 || /^[A-Za-z]/.test(sym) ? (v < 0 ? '-' : '') + t + ' ' + sym : (v < 0 ? '-' : '') + sym + t;
       }
       case 'percent': {
         const d = dec == null ? 0 : dec;
@@ -1269,11 +1322,14 @@
       }
       case 'date': {
         if (v < -657434 || v > 2958465) return '#####';
-        return serialToDate(v).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+        return dateFmt('date').format(serialToDate(v));
       }
       case 'datetime': {
         if (v < -657434 || v > 2958465) return '#####';
-        return serialToDate(v).toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
+        return dateFmt('datetime').format(serialToDate(v));
+      }
+      case 'time': {
+        return dateFmt('time').format(serialToDate(v - Math.floor(v)));
       }
       case 'text': return fmtNumberGeneral(v);
       default: {
@@ -1291,7 +1347,7 @@
   return {
     ERR, FErr, isErr, ParseError, Range,
     tokenize, parse, createEvaluator, parseLiteral, parseNumberText, isFormula,
-    shiftFormula, adjustFormula, renameSheetInFormula, references, rewrite,
+    shiftFormula, adjustFormula, renameSheetInFormula, references, rewrite, unsupported, replaceNames,
     formatValue, resultHint, literalHint, parseDateText, getAst,
     colToIndex, indexToCol, cellName, parseCellName, parseRangeName, rangeName, quoteSheet,
     dateToSerial, serialToDate, compare, toNum, toStr,
