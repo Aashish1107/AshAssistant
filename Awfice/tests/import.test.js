@@ -26,7 +26,7 @@ const check = (name, cond, extra) => results.push((cond ? 'PASS ' : 'FAIL ') + n
       const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
       const meta = await Awfice.importFile(new File([data], name));
       const toast = [...document.querySelectorAll('.aw-toast')].map((t) => t.textContent).join(' | ');
-      return { meta, toast, content: meta ? Awfice.store.load(meta.id) : null };
+      return { meta, toast, content: meta ? await Awfice.store.load(meta.id) : null };
     }, [name, Buffer.from(bytes).toString('base64')]);
   }
   const fixture = (f) => fs.readFileSync(path.join(FIX, f));

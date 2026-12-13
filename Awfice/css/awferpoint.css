@@ -206,3 +206,10 @@
   .pp-print-page .pp-slide { position: absolute; left: 0; top: 0; }
   .pp-print-notes { width: 960px; margin: 14pt auto 0; font: 11pt/1.5 system-ui, sans-serif; color: #222; white-space: pre-wrap; }
 }
+
+/* View only: slides can be browsed and presented, not edited. */
+.aw-readonly .pp-thumb-add { display: none; }
+.aw-readonly .pp-edit .pp-el { cursor: default; }
+.aw-readonly .pp-edit .pp-el:has(> .pp-text .pp-tc:empty) { outline: 0; }
+.aw-readonly .pp-edit .pp-tc:empty::before { content: none; }
+.aw-readonly .pp-notes { background: var(--surface-2); }

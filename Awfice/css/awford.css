@@ -177,3 +177,6 @@
   .wd-page { width: auto !important; min-height: 0 !important; padding: 0 !important; box-shadow: none; zoom: 1 !important; background-image: none; }
   .wd-page hr.wd-pagebreak { break-after: page; border: 0; margin: 0; visibility: hidden; }
 }
+
+.aw-readonly .wd-page { caret-color: transparent; }
+.aw-readonly .wd-find-rrow { display: none; }

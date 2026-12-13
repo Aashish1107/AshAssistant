@@ -263,3 +263,8 @@
   .aw-view-awfxel .xl-print { display: block; color: #000; }
   .xl-print h1 { font: 600 14pt system-ui, sans-serif; margin: 0 0 10pt; }
 }
+
+/* View only: no fill handle, chart tools, resizing or new sheets. */
+.aw-readonly .xl-fill, .aw-readonly .xl-chart-tools, .aw-readonly .xl-chart-grip, .aw-readonly .xl-resize,
+.aw-readonly .xl-more, .aw-readonly .xl-sheetbar > .aw-icon-btn:first-child { display: none; }
+.aw-readonly .xl-chart { cursor: default; }

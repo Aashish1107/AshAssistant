@@ -198,9 +198,9 @@
   }
 
   /* ================================================================ Storage
-     Documents live in localStorage: one index entry per document plus the
-     content under its own key. If localStorage is unavailable or full, an
-     in-memory copy keeps the session working. */
+     Files live either in this browser (personal mode: index.html opened from
+     disk) or on an Awfice server on the network (shared mode, shared.js).
+     Both backends offer the same async interface through `store`. */
 
   const memory = new Map();
   const kv = {
@@ -229,6 +229,11 @@
     } catch (e) { return []; }
   }
   function writeIndex(list) { return kv.set(INDEX_KEY, JSON.stringify(list)); }
+  function readLocal(id) {
+    const raw = kv.get(docKey(id));
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch (e) { return null; }
+  }
 
   let warnedStorage = false;
   function storageWarning(ok) {
@@ -239,59 +244,81 @@
     return ok;
   }
 
-  const store = {
-    kv,
-    list(type) {
+  const localBackend = {
+    shared: false,
+    async list(type) {
       const all = readIndex();
       return (type ? all.filter((d) => d.type === type) : all).sort((a, b) => b.modified - a.modified);
     },
-    meta(id) { return readIndex().find((d) => d.id === id) || null; },
-    load(id) {
-      const raw = kv.get(docKey(id));
-      if (!raw) return null;
-      try { return JSON.parse(raw); } catch (e) { return null; }
+    async meta(id) { return readIndex().find((d) => d.id === id) || null; },
+    async open(id) {
+      const meta = readIndex().find((d) => d.id === id);
+      const content = meta && readLocal(id);
+      return meta && content ? { meta: Object.assign({}, meta), content } : null;
     },
-    create(type, name, content, extra) {
+    async load(id) { return readLocal(id); },
+    async create(type, name, content, extra) {
       const now = Date.now();
-      const meta = Object.assign({ id: uid(), type, name, created: now, modified: now }, extra || {});
+      const meta = Object.assign({ id: uid(), type, name, created: now, modified: now, version: 1 }, extra || {});
       const ok = kv.set(docKey(meta.id), JSON.stringify(content));
       const idx = readIndex();
       idx.push(meta);
       writeIndex(idx);
       storageWarning(ok);
-      return meta;
+      return Object.assign({}, meta);
     },
-    save(id, content) {
+    async save(id, content) {
       const ok = kv.set(docKey(id), JSON.stringify(content));
       const idx = readIndex();
       const m = idx.find((d) => d.id === id);
-      if (m) { m.modified = Date.now(); delete m.sample; writeIndex(idx); }
-      return storageWarning(ok);
+      if (m) { m.modified = Date.now(); m.version = (m.version || 1) + 1; delete m.sample; writeIndex(idx); }
+      storageWarning(ok);
+      return ok ? { ok: true, version: m ? m.version : null, modified: m ? m.modified : null } : { ok: false, reason: 'full' };
     },
-    rename(id, name) {
+    async rename(id, name) {
       const idx = readIndex();
       const m = idx.find((d) => d.id === id);
       if (m) { m.name = name; m.modified = Date.now(); writeIndex(idx); }
-      return m;
+      return m || null;
     },
-    remove(id) {
+    async remove(id) {
       kv.remove(docKey(id));
       writeIndex(readIndex().filter((d) => d.id !== id));
+      return { ok: true };
     },
-    duplicate(id) {
-      const m = store.meta(id);
-      const content = store.load(id);
+    async duplicate(id, name) {
+      const m = readIndex().find((d) => d.id === id);
+      const content = readLocal(id);
       if (!m || !content) return null;
-      return store.create(m.type, store.copyName(m.name), content);
+      return localBackend.create(m.type, name, content);
     },
-    uniqueName(type, base) {
-      const names = new Set(readIndex().filter((d) => d.type === type).map((d) => d.name));
+  };
+
+  let backend = localBackend;
+  const store = {
+    kv,
+    get shared() { return !!backend.shared; },
+    use(b) { backend = b; },
+    list: (type) => backend.list(type),
+    meta: (id) => backend.meta(id),
+    open: (id) => backend.open(id),
+    load: (id) => backend.load(id),
+    create: (type, name, content, extra) => backend.create(type, name, content, extra),
+    save: (id, content, opts) => backend.save(id, content, opts || {}),
+    rename: (id, name) => backend.rename(id, name),
+    remove: (id, opts) => backend.remove(id, opts || {}),
+    async duplicate(id, name) {
+      const m = await backend.meta(id);
+      return m ? backend.duplicate(id, name || (await store.copyName(m.name))) : null;
+    },
+    async uniqueName(type, base) {
+      const names = new Set((await backend.list(type)).map((d) => d.name));
       let n = 1;
       while (names.has(`${base} ${n}`)) n++;
       return `${base} ${n}`;
     },
-    copyName(name) {
-      const names = new Set(readIndex().map((d) => d.name));
+    async copyName(name) {
+      const names = new Set((await backend.list()).map((d) => d.name));
       let candidate = `${name} (copy)`;
       let n = 2;
       while (names.has(candidate)) candidate = `${name} (copy ${n++})`;
@@ -738,15 +765,20 @@
       h('span', { class: 'aw-titlebar-end' }, opts.titleExtras || null));
 
     const rb = ribbon(opts.tabs, { onFile: opts.onFile });
+    const banner = h('div', { class: 'aw-banner', role: 'status', hidden: true });
     const work = h('main', { class: 'aw-work' });
     const status = h('footer', { class: 'aw-status' });
-    root.append(titlebar, rb.el, work, status);
+    root.append(titlebar, rb.el, banner, work, status);
 
     return {
-      root, work, status, ribbon: rb, undoBtn, redoBtn, nameInput,
+      root, work, status, banner, ribbon: rb, undoBtn, redoBtn, nameInput,
+      setReadOnly(on) {
+        root.classList.toggle('aw-readonly', !!on);
+        nameInput.readOnly = !!on;
+      },
       setName(n) { lastName = n; nameInput.value = n; document.title = `${n} · ${app.name}`; },
       setSaveState(s) {
-        saveState.textContent = s === 'saving' ? 'Saving…' : s === 'error' ? 'Not saved' : 'Saved';
+        saveState.textContent = { saving: 'Saving…', error: 'Not saved', offline: 'Offline, will retry', readonly: 'View only' }[s] || 'Saved';
         saveState.dataset.state = s;
       },
       setUndo(canUndo, canRedo) { undoBtn.disabled = !canUndo; redoBtn.disabled = !canRedo; },
@@ -754,52 +786,139 @@
   }
 
   /* ================================================================ Doc session
-     Tracks the open document for an app and autosaves it. */
+     Tracks the open document for an app and autosaves it. Saves never
+     overlap; each one says which version it builds on, so the server can
+     refuse a save that would overwrite someone else's work. */
 
   class DocSession {
     constructor(type, opts) {
       this.type = type;
       this.meta = null;
+      this.version = null;
+      this.readOnly = false;
+      this.dirty = false;
+      this.stale = false;
+      this.inflight = null;
+      this.again = false;
+      this.retry = null;
       this.getContent = opts.getContent;
       this.onState = opts.onState || (() => {});
       this.saver = debounce(() => this.saveNow(), opts.delay || 700);
     }
-    open(id) {
-      const meta = store.meta(id);
-      const content = meta && store.load(id);
-      if (!meta || !content) return null;
-      this.meta = meta;
+    async open(id) {
+      const res = await store.open(id);
+      if (!res) return null;
+      this.meta = res.meta;
+      this.version = res.meta.version;
+      this.dirty = false;
       kv.set('awfice:last:' + this.type, id);
-      return content;
+      return res.content;
     }
-    create(name, content) {
-      this.flush();
-      this.meta = store.create(this.type, name, content);
+    async create(name, content) {
+      await this.flush();
+      this.meta = await store.create(this.type, name, content);
+      this.version = this.meta.version;
+      this.dirty = false;
       kv.set('awfice:last:' + this.type, this.meta.id);
       return content;
     }
-    lastId() {
+    async lastId() {
       const id = kv.get('awfice:last:' + this.type);
-      if (id && store.meta(id)) return id;
-      const recent = store.list(this.type)[0];
+      if (id && (await store.meta(id))) return id;
+      const recent = (await store.list(this.type))[0];
       return recent ? recent.id : null;
     }
     changed() {
-      if (!this.meta) return;
+      if (!this.meta || this.readOnly) return;
+      this.dirty = true;
       this.onState('saving');
       this.saver();
     }
-    saveNow() {
-      if (!this.meta) return;
-      const ok = store.save(this.meta.id, this.getContent());
-      this.onState(ok ? 'saved' : 'error');
+    async saveNow() {
+      if (!this.meta || this.readOnly) return;
+      if (this.inflight) { this.again = true; return this.inflight; }
+      clearTimeout(this.retry);
+      const meta = this.meta;
+      this.dirty = false;
+      const content = this.getContent();
+      const lock = Awfice.shared ? Awfice.shared.tokenFor(meta.id) : '';
+      this.inflight = Promise.resolve(store.save(meta.id, content, { base: this.version, lock })).catch((e) => ({ ok: false, reason: 'error', message: e.message }));
+      let res;
+      try { res = await this.inflight; } finally { this.inflight = null; }
+      if (this.meta !== meta) return;
+      if (res.ok) {
+        if (res.version != null) this.version = res.version;
+        if (res.modified) meta.modified = res.modified;
+        if (this.again || this.dirty) { this.again = false; this.onState('saving'); this.saver(); }
+        else this.onState('saved');
+        return;
+      }
+      this.again = false;
+      this.dirty = true;
+      if (res.reason === 'offline') {
+        this.onState('offline');
+        this.retry = setTimeout(() => this.saveNow(), 4000);
+        return;
+      }
+      this.onState('error');
+      if (Awfice.shared && store.shared) Awfice.shared.saveProblem(this, res, content);
     }
-    flush() { if (this.saver.pending()) this.saver.flush(); }
-    rename(name) {
+    /* Saves pending changes now; resolves when the save has finished. */
+    flush() {
+      if (this.saver.pending()) this.saver.flush();
+      return this.inflight || Promise.resolve();
+    }
+    get unsaved() { return this.dirty || !!this.inflight || this.saver.pending(); }
+    async rename(name) {
       if (!this.meta) return;
-      store.rename(this.meta.id, name);
+      await store.rename(this.meta.id, name);
       this.meta.name = name;
     }
+  }
+
+  /* Opens the right document when an app is shown. `app` is the app's
+     { type, session, frame, blank(), load(content), reload(content),
+     setReadOnly(on) }. In shared mode it also takes the editing lock. */
+  async function activateDoc(app, docId) {
+    const ticket = (app.ticket = (app.ticket || 0) + 1);
+    const s = app.session;
+    const target = docId || (s.stale && s.meta ? s.meta.id : null);
+    let content = null;
+    try {
+      if (target && (!s.meta || s.meta.id !== target || s.stale)) {
+        await s.flush();
+        content = await s.open(target);
+        if (!content) toast('That ' + APPS[app.type].noun + ' couldn’t be found.', { kind: 'error' });
+      }
+      if (ticket !== app.ticket) return false;
+      if (!content && !s.meta) {
+        const last = await s.lastId();
+        content = last ? await s.open(last) : null;
+        if (!content) content = await s.create(await store.uniqueName(app.type, APPS[app.type].blankName), app.blank());
+      }
+    } catch (e) {
+      console.error(e);
+      toast(e.friendly ? e.message : 'That ' + APPS[app.type].noun + ' couldn’t be opened.', { kind: 'error' });
+      return false;
+    }
+    if (ticket !== app.ticket) return false;
+    s.stale = false;
+    if (content) app.load(content);
+    else if (s.meta) app.frame.setName(s.meta.name);
+    if (store.shared && Awfice.shared) await Awfice.shared.begin(app);
+    return ticket === app.ticket;
+  }
+
+  /* Saves and lets go of the document when an app is hidden. */
+  function deactivateDoc(app) {
+    app.ticket = (app.ticket || 0) + 1;
+    const s = app.session;
+    const done = s.flush();
+    if (store.shared && Awfice.shared) {
+      done.then(() => Awfice.shared.end(app));
+      s.stale = true;
+    }
+    return done;
   }
 
   /* ================================================================ Files */
@@ -886,11 +1005,45 @@
       toast('That file couldn’t be opened. It may be damaged or in a format Awfice doesn’t understand.', { kind: 'error' });
       return null;
     }
-    const meta = store.create(type, result.name || name.replace(/\.[^.]+$/, ''), result.content);
+    let meta;
+    try {
+      meta = await store.create(type, result.name || name.replace(/\.[^.]+$/, ''), result.content);
+    } catch (e) {
+      toast(e.friendly ? e.message : 'That file couldn’t be saved.', { kind: 'error' });
+      return null;
+    }
     openDoc(type, meta.id);
     const notes = result.notes || [];
     toast(['Opened ' + name + ' in ' + APPS[type].name + '.'].concat(notes).join('\n'), { timeout: notes.length ? 9000 : 2800 });
     return meta;
+  }
+
+  /* In shared mode, pictures are uploaded to the server once and documents
+     point at them; in personal mode they stay inside the document. */
+  async function storeImage(src) {
+    if (!store.shared || !Awfice.shared || !/^data:image\//.test(src)) return src;
+    try { return await Awfice.shared.uploadImage(src); } catch (e) { return src; }
+  }
+
+  /* Puts server pictures back inside a document (or HTML) before it is
+     downloaded, so the file works anywhere. */
+  async function inlineAssets(value) {
+    const isString = typeof value === 'string';
+    let text = isString ? value : JSON.stringify(value);
+    const urls = [...new Set(text.match(/\/assets\/[a-f0-9]{64}\.(?:png|jpg|gif|webp|bmp|svg)/g) || [])];
+    for (const u of urls) {
+      try {
+        const blob = await (await fetch(u)).blob();
+        const dataURL = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = reject;
+          r.readAsDataURL(blob);
+        });
+        text = text.split(u).join(dataURL);
+      } catch (e) { /* leave the link */ }
+    }
+    return isString ? text : JSON.parse(text);
   }
 
   /* Sets the @page rule for this print job, then opens the print dialog. */
@@ -958,34 +1111,40 @@
 
   function fileMenu(anchor, appId, opts) {
     const app = APPS[appId];
+    const viewOnly = !!(opts.session && opts.session.readOnly);
     const items = [
       { label: 'New blank ' + app.noun, icon: 'file', shortcut: opts.newShortcut, action: opts.onNew },
       { label: 'Open…', icon: 'folder', shortcut: 'Ctrl+O', action: () => openDialog(appId, opts) },
       { label: 'Open from your computer…', icon: 'upload', action: opts.onImport },
       '-',
-      { label: 'Rename…', action: async () => {
+      viewOnly ? null : { label: 'Rename…', action: async () => {
         const name = await promptDialog('Name', opts.session.meta ? opts.session.meta.name : '', { title: 'Rename ' + app.noun, okLabel: 'Rename' });
         if (name) opts.onRename(name);
       } },
-      { label: 'Make a copy', icon: 'copy', action: () => {
-        opts.session.flush();
-        const m = store.duplicate(opts.session.meta.id);
+      { label: 'Make a copy', icon: 'copy', action: async () => {
+        await opts.session.flush();
+        const m = await store.duplicate(opts.session.meta.id);
         if (m) { Awfice.openDoc(appId, m.id); toast('Opened a copy: ' + m.name); }
       } },
+      store.shared && opts.app ? { label: 'Version history…', icon: 'calendar', action: () => Awfice.shared.versionsDialog(opts.app) } : null,
       '-',
       { header: 'Download' },
       ...opts.exports.map((x) => ({ label: x.label, icon: 'download', action: x.action })),
       '-',
       opts.onPrint ? { label: 'Print or save as PDF', icon: 'print', shortcut: 'Ctrl+P', action: opts.onPrint } : null,
-      { label: 'Delete ' + app.noun + '…', icon: 'trash', danger: true, action: async () => {
+      viewOnly ? null : { label: (store.shared ? 'Move to Trash' : 'Delete ' + app.noun) + '…', icon: 'trash', danger: true, action: async () => {
         const meta = opts.session.meta;
         if (!meta) return;
-        const ok = await confirmDialog(`“${meta.name}” will be deleted from this browser. This can’t be undone.`, { title: 'Delete ' + app.noun + '?', okLabel: 'Delete', danger: true });
+        const ok = await confirmDialog(store.shared
+          ? `“${meta.name}” will move to the Trash. Anyone can restore it from the home screen for 30 days.`
+          : `“${meta.name}” will be deleted from this browser. This can’t be undone.`,
+        { title: (store.shared ? 'Move to Trash' : 'Delete ' + app.noun) + '?', okLabel: store.shared ? 'Move to Trash' : 'Delete', danger: true });
         if (!ok) return;
-        opts.session.saver.pending() && opts.session.saver.flush();
-        store.remove(meta.id);
+        await opts.session.flush();
+        const res = await store.remove(meta.id, { lock: Awfice.shared ? Awfice.shared.tokenFor(meta.id) : '' });
+        if (res && res.ok === false) { toast(res.message, { kind: 'error' }); return; }
         opts.session.meta = null;
-        toast('Deleted “' + meta.name + '”');
+        toast((store.shared ? 'Moved “' + meta.name + '” to the Trash' : 'Deleted “' + meta.name + '”'));
         Awfice.goHome();
       } },
       { label: 'Close', icon: 'close', action: () => Awfice.goHome() },
@@ -993,9 +1152,10 @@
     menu(anchor, items, { className: 'aw-file-menu' });
   }
 
-  function openDialog(appId, opts) {
+  async function openDialog(appId, opts) {
     const app = APPS[appId];
-    const docs = store.list(appId);
+    let docs = [];
+    try { docs = await store.list(appId); } catch (e) { toast(e.message, { kind: 'error' }); return; }
     const list = h('div', { class: 'aw-open-list' });
     let close = null;
     if (!docs.length) list.append(h('p', { class: 'aw-muted' }, 'No saved ' + app.noun + 's yet.'));
@@ -1003,6 +1163,7 @@
       const row = h('button', { type: 'button', class: 'aw-open-row' + (opts.session.meta && opts.session.meta.id === d.id ? ' aw-current' : '') },
         appMark(appId, 22),
         h('span', { class: 'aw-open-name' }, d.name),
+        d.lock ? h('span', { class: 'aw-lock-chip' }, d.lock.name + ' is editing') : null,
         h('span', { class: 'aw-open-time' }, timeAgo(d.modified)));
       row.addEventListener('click', () => close && close({ open: d.id }));
       list.append(row);
@@ -1066,14 +1227,19 @@
     else location.hash = type;
   }
 
-  function newDoc(type, templateId) {
+  async function newDoc(type, templateId) {
     const mod = modules[type];
     const tpl = (mod.templates || []).find((t) => t.id === templateId);
     const content = tpl ? tpl.build() : mod.blank();
-    const name = tpl && tpl.id !== 'blank' ? store.uniqueName(type, tpl.docName || tpl.name) : store.uniqueName(type, APPS[type].blankName);
-    const meta = store.create(type, name, content);
-    openDoc(type, meta.id);
-    return meta;
+    try {
+      const name = await store.uniqueName(type, tpl && tpl.id !== 'blank' ? tpl.docName || tpl.name : APPS[type].blankName);
+      const meta = await store.create(type, name, content);
+      openDoc(type, meta.id);
+      return meta;
+    } catch (e) {
+      toast(e.friendly ? e.message : 'That file couldn’t be created.', { kind: 'error' });
+      return null;
+    }
   }
 
   function goHome() {
@@ -1081,24 +1247,36 @@
     else location.hash = 'home';
   }
 
-  function seedSamples() {
-    if (kv.get('awfice:seeded')) return;
-    kv.set('awfice:seeded', '1');
-    if (readIndex().length) return;
+  /* Adds the sample files on the very first visit (once per browser in
+     personal mode, once per server in shared mode). */
+  async function seedSamples() {
+    if (store.shared) {
+      if (!(await Awfice.shared.claimSeed())) return;
+    } else {
+      if (kv.get('awfice:seeded')) return;
+      kv.set('awfice:seeded', '1');
+      if (readIndex().length) return;
+    }
     for (const type of Object.keys(APPS)) {
       const mod = modules[type];
       const sample = mod && (mod.templates || []).find((t) => t.sample);
-      if (sample) store.create(type, sample.sampleName || sample.name, sample.build(), { sample: true });
+      if (sample) await store.create(type, sample.sampleName || sample.name, sample.build(), { sample: true });
     }
   }
 
-  function start(root) {
+  async function start(root) {
     shellRoot = root;
-    seedSamples();
+    if (Awfice.shared) await Awfice.shared.connect();
+    try { await seedSamples(); } catch (e) { console.error(e); }
     window.addEventListener('hashchange', route);
     const flushAll = () => { for (const m of Object.values(modules)) if (m.flush) m.flush(); };
-    window.addEventListener('pagehide', flushAll);
-    window.addEventListener('beforeunload', flushAll);
+    const unsaved = () => Object.values(modules).some((m) => m.unsaved && m.unsaved());
+    window.addEventListener('pagehide', () => { flushAll(); if (Awfice.shared && store.shared) Awfice.shared.releaseAll(); });
+    window.addEventListener('beforeunload', (e) => {
+      flushAll();
+      // Shared-mode saves travel over the network; warn before closing mid-save.
+      if (store.shared && unsaved()) { e.preventDefault(); e.returnValue = ''; }
+    });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
     route();
   }
@@ -1107,9 +1285,9 @@
 
   Object.assign(Awfice, {
     h, setStyles, escapeHTML, debounce, isMac, modKey, kbd, icon, appMark, awficeMark,
-    store, History, DocSession,
+    store, History, DocSession, activateDoc, deactivateDoc,
     ui: { toast, dialog, confirm: confirmDialog, prompt: promptDialog, menu, closeMenu, colorMenu, ribbon, frame, fileMenu, timeAgo, modalOpen: () => modalCount > 0, menuOpen: () => !!openMenuState },
-    files: { download, pickFile, shrinkImage, safeFileName, printWith },
+    files: { download, pickFile, shrinkImage, safeFileName, printWith, storeImage, inlineAssets },
     sanitizeHTML,
     APPS, register, registered: (id) => modules[id], openDoc, newDoc, goHome, start,
     importFile, IMPORT_ACCEPT,

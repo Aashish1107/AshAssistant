@@ -68,6 +68,19 @@
   const history = new History(80);
   const dom = {};
 
+  let readOnly = false; // someone else is editing (shared mode)
+  let appApi = null;
+
+  /* In view-only mode, changes are refused with a gentle reminder. */
+  function editable() {
+    if (!readOnly) return true;
+    if (!editable.warned || Date.now() - editable.warned > 4000) {
+      editable.warned = Date.now();
+      ui.toast('Someone else is editing this presentation, so it’s view only for you.');
+    }
+    return false;
+  }
+
   const W = () => SIZES[deck.size][0];
   const H = () => SIZES[deck.size][1];
   const slide = () => deck.slides[current];
@@ -243,7 +256,7 @@
         thumbFor(s));
       item.addEventListener('click', () => goTo(i));
       item.addEventListener('contextmenu', (e) => { e.preventDefault(); goTo(i); slideMenu(null, { x: e.clientX, y: e.clientY }); });
-      item.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/x-awf-slide', String(i)); e.dataTransfer.effectAllowed = 'move'; item.classList.add('pp-dragging'); });
+      item.addEventListener('dragstart', (e) => { if (readOnly) { e.preventDefault(); return; } e.dataTransfer.setData('text/x-awf-slide', String(i)); e.dataTransfer.effectAllowed = 'move'; item.classList.add('pp-dragging'); });
       item.addEventListener('dragend', () => { item.classList.remove('pp-dragging'); clearDropMarks(); });
       item.addEventListener('dragover', (e) => {
         if (![...e.dataTransfer.types].includes('text/x-awf-slide')) return;
@@ -317,6 +330,7 @@
   /* ================================================================ Text editing */
 
   function startTextEdit(e, at) {
+    if (!editable()) return;
     if (e.kind === 'image') return;
     if (editing && editing.el.id === e.id) return;
     stopTextEdit();
@@ -428,6 +442,7 @@
   }
 
   function textCommand(cmd, value) {
+    if (!editable()) return;
     if (editing) {
       restoreEditRange();
       document.execCommand(cmd, false, value == null ? null : value);
@@ -441,6 +456,7 @@
   }
 
   function setProp(props, opts) {
+    if (!editable()) return;
     const e = selected && findEl(selected);
     if (!e) { ui.toast('Select something on the slide first.'); return; }
     if (editing) stopTextEdit();
@@ -451,6 +467,7 @@
   }
 
   function setFontSize(px) {
+    if (!editable()) return;
     if (editing) {
       restoreEditRange();
       const s = window.getSelection();
@@ -467,6 +484,7 @@
   }
 
   function setColor(c) {
+    if (!editable()) return;
     if (editing) {
       restoreEditRange();
       const s = window.getSelection();
@@ -480,6 +498,7 @@
   /* ================================================================ Element ops */
 
   function addElement(e) {
+    if (!editable()) return;
     if (editing) stopTextEdit();
     snapshot();
     slide().els.push(e);
@@ -489,16 +508,19 @@
   }
 
   function addTextBox() {
+    if (!editable()) return;
     const e = addElement({ id: uid(), kind: 'text', x: W() / 2 - 240, y: H() / 2 - 40, w: 480, h: 80, html: '', fontSize: 28, align: 'left', valign: 'top' });
     startTextEdit(e);
   }
 
   function addShape(shape) {
+    if (!editable()) return;
     const size = shape === 'arrow' ? [300, 160] : shape === 'rect' || shape === 'rounded' ? [320, 180] : [220, 220];
     addElement({ id: uid(), kind: 'shape', shape, x: W() / 2 - size[0] / 2, y: H() / 2 - size[1] / 2, w: size[0], h: size[1], html: '', fontSize: 24, align: 'center', valign: 'middle', fill: null, stroke: null });
   }
 
   async function addPicture(dataURL, name) {
+    if (!editable()) return;
     let src = dataURL;
     if (!src) {
       const res = await files.pickFile('image/*', { dataURL: true });
@@ -506,7 +528,8 @@
       src = res.data;
       name = res.name;
     }
-    const img = await files.shrinkImage(src, 1600);
+    let img = await files.shrinkImage(src, 1600);
+    if (img) img = Object.assign({}, img, { src: await files.storeImage(img.src) });
     if (!img) { ui.toast('That picture couldn’t be read.', { kind: 'error' }); return; }
     const maxW = W() * 0.6, maxH = H() * 0.6;
     const k = Math.min(1, maxW / img.w, maxH / img.h);
@@ -515,6 +538,7 @@
   }
 
   function deleteSelected() {
+    if (!editable()) return;
     const e = selected && findEl(selected);
     if (!e) return;
     if (editing) stopTextEdit();
@@ -525,6 +549,7 @@
   }
 
   function duplicateSelected() {
+    if (!editable()) return;
     const e = selected && findEl(selected);
     if (!e) { duplicateSlide(); return; }
     if (editing) stopTextEdit();
@@ -536,6 +561,7 @@
   }
 
   function arrange(dir) {
+    if (!editable()) return;
     const e = selected && findEl(selected);
     if (!e) return;
     const els = slide().els;
@@ -549,6 +575,7 @@
   }
 
   function nudge(dx, dy) {
+    if (!editable()) return;
     const e = selected && findEl(selected);
     if (!e) return;
     if (!nudge.timer) snapshot();
@@ -577,6 +604,7 @@
   }
 
   function addSlide(layout) {
+    if (!editable()) return;
     if (editing) stopTextEdit();
     snapshot();
     deck.slides.splice(current + 1, 0, newSlide(layout));
@@ -586,6 +614,7 @@
   }
 
   function duplicateSlide() {
+    if (!editable()) return;
     if (editing) stopTextEdit();
     snapshot();
     const copy = JSON.parse(JSON.stringify(slide()));
@@ -598,6 +627,7 @@
   }
 
   function deleteSlide() {
+    if (!editable()) return;
     if (deck.slides.length === 1) { ui.toast('A presentation needs at least one slide.'); return; }
     if (editing) stopTextEdit();
     snapshot();
@@ -608,6 +638,7 @@
   }
 
   function moveSlideTo(from, to) {
+    if (!editable()) return;
     if (from === to || to < 0 || to >= deck.slides.length) return;
     snapshot();
     const [s] = deck.slides.splice(from, 1);
@@ -617,6 +648,7 @@
   }
 
   function applyLayout(layout) {
+    if (!editable()) return;
     if (editing) stopTextEdit();
     snapshot();
     const s = slide();
@@ -639,6 +671,7 @@
   }
 
   function setTransition(t, all) {
+    if (!editable()) return;
     snapshot();
     if (all) deck.slides.forEach((s) => { s.transition = t; });
     else slide().transition = t;
@@ -658,6 +691,7 @@
   }
 
   function setTheme(id) {
+    if (!editable()) return;
     if (editing) stopTextEdit();
     snapshot();
     deck.theme = id;
@@ -666,6 +700,7 @@
   }
 
   function setSize(size) {
+    if (!editable()) return;
     if (size === deck.size) return;
     snapshot();
     const [ow] = SIZES[deck.size];
@@ -685,6 +720,7 @@
   }
 
   function slideMenu(anchor, at) {
+    if (!editable()) return;
     ui.menu(anchor, [
       { label: 'New slide', icon: 'slideAdd', shortcut: 'Ctrl+M', action: () => addSlide(slide().layout === 'title' ? 'content' : slide().layout) },
       { label: 'Duplicate slide', icon: 'copy', action: duplicateSlide },
@@ -706,6 +742,7 @@
   }
 
   function onStageDown(ev) {
+    if (readOnly) { dom.stage.focus({ preventScroll: true }); return; }
     if (ev.button !== 0 && ev.button !== 2) return;
     const handle = ev.target.closest('.pp-handle');
     if (handle) { startResize(ev, handle.dataset.dir); return; }
@@ -851,6 +888,14 @@
       return;
     }
     if (typingTarget(ev.target)) return;
+    if (readOnly) {
+      const nav = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[k];
+      if (nav) { ev.preventDefault(); goTo(current + nav); }
+      else if (k === 'F5') { ev.preventDefault(); present(ev.shiftKey ? current : 0); }
+      else if (mod && k.toLowerCase() === 'p') { ev.preventDefault(); printDeck(); }
+      else if (mod && k.toLowerCase() === 'o') { ev.preventDefault(); openFileMenu(); }
+      return;
+    }
     if (k === 'F5') { ev.preventDefault(); present(ev.shiftKey ? current : 0); return; }
     if (mod && !ev.altKey) {
       const lk = k.toLowerCase();
@@ -953,10 +998,12 @@
     updateUndo();
   }
   function undo() {
+    if (!editable()) return;
     if (editing) { document.execCommand('undo'); onTextInput(); return; }
     restore(history.undo(deck));
   }
   function redo() {
+    if (!editable()) return;
     if (editing) { document.execCommand('redo'); onTextInput(); return; }
     restore(history.redo(deck));
   }
@@ -1069,8 +1116,8 @@
 
   /* ================================================================ Files */
 
-  function showHTML() {
-    const slides = deck.slides.map((s) => {
+  async function showHTML() {
+    const slides = (await files.inlineAssets(deck)).slides.map((s) => {
       const el = renderSlide(s, false);
       return `<section class="frame" data-tr="${s.transition || 'none'}">${el.outerHTML}</section>`;
     }).join('\n');
@@ -1110,8 +1157,9 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
     files.printWith('@page { size: landscape; margin: 0.4in; }');
   }
 
-  function downloadNative(name, content) {
-    files.download(files.safeFileName(name) + '.awfp', JSON.stringify(content), 'application/json');
+  async function downloadNative(name, content) {
+    const full = await files.inlineAssets(content);
+    files.download(files.safeFileName(name) + '.awfp', JSON.stringify(full), 'application/json');
   }
 
   function importData(name, text) {
@@ -1129,13 +1177,14 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
   function openFileMenu() {
     ui.fileMenu(fr.ribbon.fileButton, 'awferpoint', {
       session,
+      app: appApi,
       onNew: () => Awfice.newDoc('awferpoint', 'blank'),
       onImport: importIntoApp,
       onRename: (n) => { session.rename(n); fr.setName(n); },
       onPrint: printDeck,
       exports: [
         { label: 'AwferPoint presentation (.awfp)', action: () => { commitNotes(); session.flush(); downloadNative(session.meta.name, deck); } },
-        { label: 'Slide show web page (.html)', action: () => files.download(files.safeFileName(session.meta.name) + '.html', showHTML(), 'text/html') },
+        { label: 'Slide show web page (.html)', action: async () => files.download(files.safeFileName(session.meta.name) + '.html', await showHTML(), 'text/html') },
       ],
     });
   }
@@ -1261,7 +1310,7 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
           { size: 'lg', icon: 'present', label: 'From beginning', title: 'From beginning (F5)', onClick: () => present(0) },
           { size: 'lg', icon: 'play', label: 'From current slide', title: 'From current slide (' + kbd('Shift+F5') + ')', onClick: () => present(current) },
         ] },
-        { label: 'Share', items: [{ size: 'lg', icon: 'download', label: 'Download show', title: 'Download as a web page that plays the slide show', onClick: () => files.download(files.safeFileName(session.meta.name) + '.html', showHTML(), 'text/html') }] },
+        { label: 'Share', items: [{ size: 'lg', icon: 'download', label: 'Download show', title: 'Download as a web page that plays the slide show', onClick: async () => files.download(files.safeFileName(session.meta.name) + '.html', await showHTML(), 'text/html') }] },
       ] },
     ];
   }
@@ -1283,6 +1332,7 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
     });
     el.append(fr.root);
     session = new DocSession('awferpoint', { getContent: () => deck, onState: (s) => fr.setSaveState(s) });
+    appApi = { type: 'awferpoint', session, frame: fr, blank: blankDeck, load, reload, setReadOnly };
 
     dom.thumbs = h('div', { class: 'pp-thumbs', role: 'listbox', 'aria-label': 'Slides' });
     dom.sel = h('div', { class: 'pp-sel', hidden: true }, ...['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((d) => h('span', { class: 'pp-handle pp-h-' + d, 'data-dir': d })));
@@ -1291,7 +1341,7 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
     dom.stage = h('div', { class: 'pp-stage', tabindex: '0', 'aria-label': 'Slide editor' }, dom.frame);
     dom.notes = h('textarea', { class: 'pp-notes', id: 'pp-notes', placeholder: 'Click to add speaker notes', 'aria-label': 'Speaker notes', rows: '3' });
     dom.notes.addEventListener('focus', () => { notesBefore = JSON.stringify(deck); });
-    dom.notes.addEventListener('input', () => { slide().notes = dom.notes.value; session.changed(); });
+    dom.notes.addEventListener('input', () => { if (readOnly) return; slide().notes = dom.notes.value; session.changed(); });
     dom.notes.addEventListener('blur', commitNotes);
     const main = h('div', { class: 'pp-main' }, dom.stage, dom.notes);
     dom.print = h('div', { class: 'pp-print' });
@@ -1312,6 +1362,7 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
     });
     dom.stage.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
+      if (readOnly) return;
       const e = selected && findEl(selected);
       const items = e ? [
         { label: 'Edit text', disabled: e.kind === 'image', action: () => startTextEdit(e) },
@@ -1380,22 +1431,28 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
     updateUndo();
   }
 
-  function activate(docId) {
-    let content = null;
-    if (docId && (!session.meta || session.meta.id !== docId)) {
-      session.flush();
-      content = session.open(docId);
-      if (!content) ui.toast('That presentation couldn’t be found.', { kind: 'error' });
-    }
-    if (!content && !session.meta) {
-      const last = session.lastId();
-      content = last ? session.open(last) : null;
-      if (!content) content = session.create(store.uniqueName('awferpoint', 'Presentation'), blankDeck());
-    }
-    if (content) load(content);
-    else if (session.meta) fr.setName(session.meta.name);
+  async function activate(docId) {
+    const ok = await Awfice.activateDoc(appApi, docId);
     requestAnimationFrame(fitStage);
-    setTimeout(() => dom.stage.focus({ preventScroll: true }), 0);
+    if (ok) dom.stage.focus({ preventScroll: true });
+  }
+
+  /* Someone else is editing: viewers can page through and present. */
+  function setReadOnly(on) {
+    readOnly = !!on;
+    if (readOnly) {
+      if (editing) stopTextEdit();
+      selected = null;
+      if (dom.sel) drawSelection();
+    }
+    dom.notes.readOnly = readOnly;
+  }
+
+  /* Shows a newer copy of the deck, staying on the viewer's slide. */
+  function reload(content) {
+    const keep = current;
+    load(content);
+    if (keep !== current && keep < deck.slides.length) goTo(keep);
   }
 
   /* ================================================================ Templates */
@@ -1472,7 +1529,8 @@ setTimeout(function(){var h=document.querySelector('.hint');if(h)h.remove();},40
   Awfice.register('awferpoint', {
     mount,
     activate,
-    deactivate() { if (editing) stopTextEdit(); commitNotes(); session.flush(); },
+    deactivate() { if (editing) stopTextEdit(); commitNotes(); Awfice.deactivateDoc(appApi); },
+    unsaved: () => !!(session && session.unsaved),
     flush() { if (session) { if (deck) commitNotes(); session.flush(); } },
     blank: blankDeck,
     templates,

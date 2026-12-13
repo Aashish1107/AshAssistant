@@ -46,6 +46,8 @@
   let pendingPt = 11;
   let selectedImg = null;
   let findState = { open: false, matches: [], index: -1 };
+  let readOnly = false; // someone else is editing (shared mode)
+  let appApi = null;
 
   function blankDoc(html) {
     return { format: 'awford', version: 1, html: html || '<p><br></p>', page: { size: 'letter', orientation: 'portrait', margins: 'normal' }, zoom: 100, font: FONTS[0][1], fontSize: 11 };
@@ -307,7 +309,8 @@
     if (!img) { ui.toast('That picture couldn’t be read.', { kind: 'error' }); return; }
     const contentW = PAGE[doc.page.size].w - MARGINS[doc.page.margins].hz * 2;
     const pct = Math.min(100, Math.round((img.w / contentW) * 100));
-    insertHTML(`<img src="${img.src}" alt="${escapeHTML(res.name.replace(/\.[^.]+$/, ''))}" style="width:${pct}%">`);
+    const src = await files.storeImage(img.src);
+    insertHTML(`<img src="${src}" alt="${escapeHTML(res.name.replace(/\.[^.]+$/, ''))}" style="width:${pct}%">`);
   }
 
   function normalizeUrl(u) {
@@ -384,6 +387,7 @@
   /* ================================================================ Images */
 
   function selectImage(img) {
+    if (readOnly) img = null;
     if (selectedImg) selectedImg.classList.remove('wd-img-on');
     selectedImg = img;
     if (!img) { dom.imgBar.hidden = true; return; }
@@ -504,6 +508,7 @@
   }
 
   function replaceOne() {
+    if (readOnly) return;
     const m = findState.matches[findState.index];
     if (!m) return;
     dom.page.focus({ preventScroll: true });
@@ -517,6 +522,7 @@
   }
 
   function replaceAll() {
+    if (readOnly) return;
     const ms = findState.matches.slice();
     if (!ms.length) return;
     dom.page.focus({ preventScroll: true });
@@ -801,8 +807,9 @@
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>${CONTENT_CSS}${fontCss}body{max-width:${p.w - m.hz * 2}px;margin:48px auto;padding:0 16px;}${page}</style></head><body>${clean}</body></html>`;
   }
 
-  function downloadNative(name, content) {
-    files.download(files.safeFileName(name) + '.awfd', JSON.stringify(content), 'application/json');
+  async function downloadNative(name, content) {
+    const full = await files.inlineAssets(content);
+    files.download(files.safeFileName(name) + '.awfd', JSON.stringify(full), 'application/json');
   }
 
   function textToHTML(text) {
@@ -901,14 +908,15 @@
   function openFileMenu() {
     ui.fileMenu(fr.ribbon.fileButton, 'awford', {
       session,
+      app: appApi,
       onNew: () => Awfice.newDoc('awford', 'blank'),
       onImport: importIntoApp,
       onRename: (n) => { session.rename(n); fr.setName(n); },
       onPrint: printDoc,
       exports: [
-        { label: 'Awford document (.awfd)', action: () => { session.flush(); downloadNative(session.meta.name, getContent()); } },
-        { label: 'Word-compatible document (.doc)', action: () => files.download(files.safeFileName(session.meta.name) + '.doc', '﻿' + exportHTML(true), 'application/msword') },
-        { label: 'Web page (.html)', action: () => files.download(files.safeFileName(session.meta.name) + '.html', exportHTML(false), 'text/html') },
+        { label: 'Awford document (.awfd)', action: async () => { await session.flush(); await downloadNative(session.meta.name, getContent()); } },
+        { label: 'Word-compatible document (.doc)', action: async () => files.download(files.safeFileName(session.meta.name) + '.doc', '\ufeff' + (await files.inlineAssets(exportHTML(true))), 'application/msword') },
+        { label: 'Web page (.html)', action: async () => files.download(files.safeFileName(session.meta.name) + '.html', await files.inlineAssets(exportHTML(false)), 'text/html') },
         { label: 'Plain text (.txt)', action: () => files.download(files.safeFileName(session.meta.name) + '.txt', dom.page.innerText, 'text/plain;charset=utf-8') },
       ],
     });
@@ -919,6 +927,14 @@
   function onKey(e) {
     if (ui.modalOpen()) return;
     const mod = modKey(e);
+    if (readOnly) {
+      const k = e.key.toLowerCase();
+      if (mod && k === 'f') { e.preventDefault(); openFind(false); }
+      else if (mod && k === 'p') { e.preventDefault(); printDoc(); }
+      else if (mod && k === 'o') { e.preventDefault(); openFileMenu(); }
+      else if (e.key === 'Escape' && findState.open) closeFind();
+      return;
+    }
     if (e.key === 'Tab' && !mod) {
       const cell = currentCell();
       if (cell) { e.preventDefault(); moveInTable(cell, e.shiftKey); return; }
@@ -975,6 +991,7 @@
     });
     el.append(fr.root);
     session = new DocSession('awford', { getContent, onState: (s) => fr.setSaveState(s) });
+    appApi = { type: 'awford', session, frame: fr, blank: () => blankDoc(), load, reload, setReadOnly };
 
     dom.page = h('div', { class: 'wd-page', contenteditable: 'true', spellcheck: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Document' });
     dom.canvas = h('div', { class: 'wd-canvas' }, dom.page);
@@ -1085,7 +1102,7 @@
         const r = new FileReader();
         r.onload = async () => {
           const img = await files.shrinkImage(r.result, 1600);
-          if (img) insertHTML(`<img src="${img.src}" alt="" style="width:${Math.min(100, Math.round(img.w / 6.24))}%">`);
+          if (img) insertHTML(`<img src="${await files.storeImage(img.src)}" alt="" style="width:${Math.min(100, Math.round(img.w / 6.24))}%">`);
         };
         r.readAsDataURL(f);
         return;
@@ -1106,7 +1123,7 @@
       const r = new FileReader();
       r.onload = async () => {
         const img = await files.shrinkImage(r.result, 1600);
-        if (img) insertHTML(`<img src="${img.src}" alt="${escapeHTML(f.name.replace(/\.[^.]+$/, ''))}" style="width:${Math.min(100, Math.round(img.w / 6.24))}%">`);
+        if (img) insertHTML(`<img src="${await files.storeImage(img.src)}" alt="${escapeHTML(f.name.replace(/\.[^.]+$/, ''))}" style="width:${Math.min(100, Math.round(img.w / 6.24))}%">`);
       };
       r.readAsDataURL(f);
     });
@@ -1151,27 +1168,30 @@
     });
   }
 
-  function activate(docId) {
-    let content = null;
-    if (docId && (!session.meta || session.meta.id !== docId)) {
-      session.flush();
-      content = session.open(docId);
-      if (!content) ui.toast('That document couldn’t be found.', { kind: 'error' });
-    }
-    if (!content && !session.meta) {
-      const last = session.lastId();
-      content = last ? session.open(last) : null;
-      if (!content) content = session.create(store.uniqueName('awford', 'Document'), blankDoc());
-    }
-    if (content) load(content);
-    else if (session.meta) fr.setName(session.meta.name);
-    setTimeout(() => {
-      dom.page.focus({ preventScroll: true });
-      if (!savedRange) placeCaret(dom.page.firstElementChild || dom.page, false);
-      else restoreSel();
-      syncRibbon();
-      updateStatus();
-    }, 0);
+  async function activate(docId) {
+    if (!(await Awfice.activateDoc(appApi, docId))) return;
+    if (readOnly) { updateStatus(); return; }
+    dom.page.focus({ preventScroll: true });
+    if (!savedRange) placeCaret(dom.page.firstElementChild || dom.page, false);
+    else restoreSel();
+    syncRibbon();
+    updateStatus();
+  }
+
+  /* Someone else is editing: the page can be read, searched and printed. */
+  function setReadOnly(on) {
+    readOnly = !!on;
+    dom.page.contentEditable = readOnly ? 'false' : 'true';
+    if (readOnly) { selectImage(null); dom.find.classList.remove('wd-find-replace'); }
+  }
+
+  /* Shows a newer copy of the document without losing the reader's place. */
+  function reload(content) {
+    const top = dom.canvas.scrollTop;
+    load(content);
+    dom.canvas.scrollTop = top;
+    requestAnimationFrame(() => { dom.canvas.scrollTop = top; });
+    updateStatus();
   }
 
   /* ================================================================ Templates */
@@ -1252,8 +1272,9 @@
   Awfice.register('awford', {
     mount,
     activate,
-    deactivate() { if (findState.open) closeFind(); selectImage(null); session.flush(); },
+    deactivate() { if (findState.open) closeFind(); selectImage(null); Awfice.deactivateDoc(appApi); },
     flush() { if (session) session.flush(); },
+    unsaved: () => !!(session && session.unsaved),
     blank: () => blankDoc(),
     templates,
     importData,

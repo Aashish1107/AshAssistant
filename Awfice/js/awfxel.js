@@ -38,6 +38,18 @@
   const EMPTY = {};
 
   const sheet = () => book.sheets[book.active];
+  let readOnly = false; // someone else is editing (shared mode)
+  let appApi = null;
+
+  /* In view-only mode, changes are refused with a gentle reminder. */
+  function editable() {
+    if (!readOnly) return true;
+    if (!editable.warned || Date.now() - editable.warned > 4000) {
+      editable.warned = Date.now();
+      ui.toast('Someone else is editing this workbook, so it’s view only for you.');
+    }
+    return false;
+  }
 
   /* ================================================================ Model */
 
@@ -378,6 +390,7 @@
   function activeInput() { return editing && editing.input === 'fx' ? dom.fx : dom.editor; }
 
   function startEdit(initial, mode, fromBar) {
+    if (!editable()) return;
     if (editing) return;
     const r = sel.ar, c = sel.ac;
     scrollToCell(r, c);
@@ -569,6 +582,7 @@
   }
 
   function setStyle(patch) {
+    if (!editable()) return;
     if (editing) commitEdit();
     snapshot();
     forEachSelected((r, c) => {
@@ -583,6 +597,7 @@
   function toggleStyle(key) { setStyle({ [key]: !styleOf(sel.ar, sel.ac)[key] }); }
 
   function clearRange(what) {
+    if (!editable()) return;
     if (editing) cancelEdit();
     snapshot();
     forEachSelected((r, c) => {
@@ -596,6 +611,7 @@
   }
 
   function stepDecimals(delta) {
+    if (!editable()) return;
     const cell = getCell(sel.ar, sel.ac);
     const s = styleOf(sel.ar, sel.ac);
     let dec = s.dec;
@@ -630,6 +646,7 @@
   }
 
   function insertRows(at, count) {
+    if (!editable()) return;
     if (editing) commitEdit();
     snapshot();
     adjustAll({ axis: 'row', index: at, count, kind: 'insert' });
@@ -646,6 +663,7 @@
   }
 
   function deleteRows(at, count) {
+    if (!editable()) return;
     if (editing) cancelEdit();
     snapshot();
     adjustAll({ axis: 'row', index: at, count, kind: 'delete' });
@@ -665,6 +683,7 @@
   }
 
   function insertCols(at, count) {
+    if (!editable()) return;
     if (editing) commitEdit();
     snapshot();
     adjustAll({ axis: 'col', index: at, count, kind: 'insert' });
@@ -684,6 +703,7 @@
   }
 
   function deleteCols(at, count) {
+    if (!editable()) return;
     if (editing) cancelEdit();
     snapshot();
     adjustAll({ axis: 'col', index: at, count, kind: 'delete' });
@@ -776,6 +796,7 @@
   }
 
   function fillDirection(dir) {
+    if (!editable()) return;
     if (editing) commitEdit();
     const { r1, c1, r2, c2 } = range();
     snapshot();
@@ -815,6 +836,7 @@
   }
 
   function sortSelection(desc) {
+    if (!editable()) return;
     if (editing) commitEdit();
     let rg = range();
     if (rg.r1 === rg.r2 && rg.c1 === rg.c2) rg = currentRegion(sel.ar, sel.ac);
@@ -859,6 +881,7 @@
   /* ---------- AutoSum */
 
   function autoSum(fn) {
+    if (!editable()) return;
     const name = fn || 'SUM';
     if (editing) commitEdit();
     const { r1, c1, r2, c2 } = range();
@@ -926,6 +949,7 @@
   }
 
   function pasteInternal() {
+    if (!editable()) return;
     if (!clip) return;
     const h0 = clip.cells.length, w0 = clip.cells[0].length;
     const rg = range();
@@ -955,6 +979,7 @@
   }
 
   function pasteText(text) {
+    if (!editable()) return;
     const rows = parseDelimited(text.replace(/\r?\n$/, ''), text.includes('\t') ? '\t' : null);
     if (!rows.length) return;
     snapshot();
@@ -969,7 +994,7 @@
 
   function onCopy(e) {
     if (!isGridFocused()) return;
-    const t = copySelection(e.type === 'cut');
+    const t = copySelection(e.type === 'cut' && !readOnly);
     e.clipboardData.setData('text/plain', t.text);
     e.clipboardData.setData('text/html', t.html);
     e.preventDefault();
@@ -1090,6 +1115,7 @@
   }
 
   function addSheet() {
+    if (!editable()) return;
     if (editing) commitEdit();
     snapshot();
     book.sheets.push(blankSheet(uniqueSheetName('Sheet')));
@@ -1098,6 +1124,7 @@
   }
 
   async function renameSheet(i) {
+    if (!editable()) return;
     const s = book.sheets[i];
     const name = await ui.prompt('Sheet name', s.name, { title: 'Rename sheet', okLabel: 'Rename' });
     if (!name || name === s.name) return;
@@ -1111,6 +1138,7 @@
   }
 
   async function deleteSheet(i) {
+    if (!editable()) return;
     if (book.sheets.length === 1) { ui.toast('A workbook needs at least one sheet.'); return; }
     const ok = await ui.confirm(`Delete “${book.sheets[i].name}”? Formulas on other sheets that use it will show #REF!.`, { title: 'Delete sheet?', okLabel: 'Delete', danger: true });
     if (!ok) return;
@@ -1123,6 +1151,7 @@
   }
 
   function duplicateSheet(i) {
+    if (!editable()) return;
     snapshot();
     const copy = JSON.parse(JSON.stringify(book.sheets[i]));
     copy.name = uniqueSheetName(book.sheets[i].name.replace(/\d+$/, '') + ' copy ');
@@ -1133,6 +1162,7 @@
   }
 
   function moveSheet(i, d) {
+    if (!editable()) return;
     const j = i + d;
     if (j < 0 || j >= book.sheets.length) return;
     snapshot();
@@ -1556,6 +1586,7 @@
       if (editing) commitEdit();
       selectChart(view);
       el.focus({ preventScroll: true });
+      if (readOnly) return;
       const resizing = e.target === grip;
       const start = { x: e.clientX, y: e.clientY, cx: ch.x, cy: ch.y, w: ch.w, h: ch.h };
       const before = JSON.stringify(book);
@@ -1595,6 +1626,7 @@
   }
 
   function deleteChart(ch) {
+    if (!editable()) return;
     snapshot();
     sheet().charts = sheet().charts.filter((c) => c !== ch);
     selectedChart = null;
@@ -1603,6 +1635,7 @@
   }
 
   function insertChart(type) {
+    if (!editable()) return;
     if (editing) commitEdit();
     let rg = range();
     if (rg.r1 === rg.r2 && rg.c1 === rg.c2) rg = currentRegion(sel.ar, sel.ac);
@@ -1718,6 +1751,7 @@
   }
 
   function startColResize(e, c) {
+    if (!editable()) { e.preventDefault(); return; }
     e.preventDefault();
     e.stopPropagation();
     const startX = e.clientX;
@@ -1742,6 +1776,7 @@
   }
 
   function autoFitColumn(c) {
+    if (!editable()) return;
     const s = sheet();
     let max = 40;
     const font = getComputedStyle(tds[0][0]).font;
@@ -1759,6 +1794,7 @@
   }
 
   function startFill(e) {
+    if (!editable()) { e.preventDefault(); return; }
     if (editing) commitEdit();
     const src = range();
     const onMove = (ev) => {
@@ -1804,6 +1840,10 @@
     const td = e.target.closest('td');
     if (!th && !td) return;
     e.preventDefault();
+    if (readOnly) {
+      ui.menu(null, [{ label: 'Copy', icon: 'copy', shortcut: 'Ctrl+C', action: () => document.execCommand('copy') }], { at: { x: e.clientX, y: e.clientY } });
+      return;
+    }
     const { r1, c1, r2, c2 } = range();
     const nR = r2 - r1 + 1, nC = c2 - c1 + 1;
     const rowsLabel = nR > 1 ? nR + ' rows' : 'row';
@@ -1916,8 +1956,8 @@
     clip = null;
     changed();
   }
-  function undo() { if (editing) { cancelEdit(); return; } restore(history.undo(book)); }
-  function redo() { if (editing) return; restore(history.redo(book)); }
+  function undo() { if (!editable()) return; if (editing) { cancelEdit(); return; } restore(history.undo(book)); }
+  function redo() { if (!editable() || editing) return; restore(history.redo(book)); }
 
   /* ================================================================ Views & printing */
 
@@ -2144,6 +2184,7 @@
   }
 
   async function importCSVIntoSheet() {
+    if (!editable()) return;
     const res = await files.pickFile('.csv,.tsv,.txt');
     if (!res) return;
     const rows = parseDelimited(res.data.replace(/^﻿/, ''), /\.tsv$/i.test(res.name) ? '\t' : null);
@@ -2204,6 +2245,7 @@
   function openFileMenu() {
     ui.fileMenu(fr.ribbon.fileButton, 'awfxel', {
       session,
+      app: appApi,
       onNew: () => Awfice.newDoc('awfxel', 'blank'),
       onImport: importIntoApp,
       onRename: (n) => { session.rename(n); fr.setName(n); },
@@ -2236,6 +2278,7 @@
       getContent: () => book,
       onState: (s) => fr.setSaveState(s),
     });
+    appApi = { type: 'awfxel', session, frame: fr, blank: blankBook, load, reload, setReadOnly };
 
     // Formula bar
     dom.nameBox = h('input', { class: 'xl-namebox', type: 'text', id: 'xl-namebox', 'aria-label': 'Name box: type a cell like B4 and press Enter', spellcheck: 'false' });
@@ -2265,6 +2308,7 @@
     });
 
     dom.fx.addEventListener('focus', () => {
+      if (readOnly) return; // viewers may read formulas here without editing
       if (!editing) startEdit(null, 'edit', true);
       else editing.input = 'fx';
     });
@@ -2288,7 +2332,7 @@
     dom.chartLayer = h('div', { class: 'xl-charts' });
     dom.editor = h('input', { class: 'xl-editor', type: 'text', hidden: true, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Cell editor' });
     dom.moreRows = h('button', { type: 'button', class: 'xl-more' }, icon('plus', 14), 'Add 100 rows');
-    dom.moreRows.addEventListener('click', () => { snapshot(); sheet().rows += 100; dom.needsRebuild = true; changed(); });
+    dom.moreRows.addEventListener('click', () => { if (!editable()) return; snapshot(); sheet().rows += 100; dom.needsRebuild = true; changed(); });
     dom.sheetEl.append(dom.selBox, dom.activeBox, dom.clipBox, dom.fillPreview, dom.refLayer, dom.chartLayer, dom.editor, dom.moreRows);
     dom.wrap.append(dom.sheetEl);
 
@@ -2353,21 +2397,36 @@
     dom.wrap.scrollLeft = 0;
   }
 
-  function activate(docId) {
-    let content = null;
-    if (docId && (!session.meta || session.meta.id !== docId)) {
-      session.flush();
-      content = session.open(docId);
-      if (!content) ui.toast('That workbook couldn’t be found.', { kind: 'error' });
+  async function activate(docId) {
+    if (await Awfice.activateDoc(appApi, docId)) focusGrid();
+  }
+
+  /* Someone else is editing: viewers can move around, select and copy. */
+  function setReadOnly(on) {
+    readOnly = !!on;
+    if (readOnly && editing) cancelEdit();
+    dom.fx.readOnly = readOnly;
+  }
+
+  /* Shows a newer copy of the workbook, keeping the viewer's sheet,
+     selection and scroll position. */
+  function reload(content) {
+    const keep = { active: book ? book.active : 0, sel: Object.assign({}, sel), top: dom.wrap.scrollTop, left: dom.wrap.scrollLeft };
+    load(content);
+    if (keep.active !== book.active && book.sheets[keep.active]) {
+      book.active = keep.active;
+      buildGrid();
+      renderAll();
+      drawCharts();
+      renderSheetTabs();
     }
-    if (!content && !session.meta) {
-      const last = session.lastId();
-      content = last ? session.open(last) : null;
-      if (!content) content = session.create(store.uniqueName('awfxel', 'Book'), blankBook());
-    }
-    if (content) load(content);
-    else if (session.meta) fr.setName(session.meta.name);
-    setTimeout(focusGrid, 0);
+    const s = sheet();
+    sel.ar = Math.min(keep.sel.ar, s.rows - 1); sel.r = Math.min(keep.sel.r, s.rows - 1);
+    sel.ac = Math.min(keep.sel.ac, s.cols - 1); sel.c = Math.min(keep.sel.c, s.cols - 1);
+    lastHl = { r1: -1, r2: -1, c1: -1, c2: -1 };
+    afterSelect();
+    dom.wrap.scrollTop = keep.top;
+    dom.wrap.scrollLeft = keep.left;
   }
 
   /* ================================================================ Templates */
@@ -2469,7 +2528,8 @@
   Awfice.register('awfxel', {
     mount,
     activate,
-    deactivate() { if (editing) commitEdit(); session.flush(); },
+    deactivate() { if (editing) commitEdit(); Awfice.deactivateDoc(appApi); },
+    unsaved: () => !!(session && session.unsaved),
     flush() { if (session) session.flush(); },
     blank: blankBook,
     templates,
