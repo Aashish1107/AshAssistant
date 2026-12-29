@@ -302,6 +302,32 @@ def cmd_update(a) -> int:
     return 0
 
 
+def cmd_sense(a) -> int:
+    from .sense import Sense, SenseError
+    settings = _settings()
+    sense = Sense(settings.get("sense") or {})
+    try:
+        if a.action == "install":
+            sense.install()
+            print(f"✓ Ash-Sense installed: {sense.server_exe()} with {sense.model_path()}")
+            return 0
+        if a.action == "start":
+            ok = sense.start()
+            print(f"✓ Ash-Sense running at {sense.base_url} (CPU)" if ok else
+                  f"Ash-Sense did not start; see {ash_home() / 'logs' / 'sense.log'}")
+            return 0 if ok else 1
+        if a.action == "stop":
+            print("stopped" if sense.stop() else "not running (started by AshAI)")
+            return 0
+        print(f"server:  {sense.server_exe() or 'not installed (ashai sense install)'}")
+        print(f"model:   {sense.model_path() or 'not downloaded'}  [{sense.model_id}]")
+        print(f"api:     {sense.base_url} -> {'running' if sense.running() else 'not running'}")
+        return 0
+    except (SenseError, OSError, ValueError) as error:
+        print(f"error: {error}")
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="ashai", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -352,6 +378,8 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--json", action="store_true")
     sub.add_parser("tune", help="measure and save this machine's fastest safe settings")
     sub.add_parser("update", help="update colibri (git pull)")
+    pse = sub.add_parser("sense", help="Ash-Sense: the small embedding model for code search and /watch")
+    pse.add_argument("action", nargs="?", default="status", choices=("install", "start", "stop", "status"))
     return ap
 
 
@@ -365,7 +393,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     handlers = {"doctor": cmd_doctor, "models": cmd_models, "install": cmd_install, "setup": cmd_install,
                 "start": cmd_start, "stop": cmd_stop, "status": cmd_status, "logs": cmd_logs,
-                "plan": cmd_plan, "tune": cmd_tune, "update": cmd_update}
+                "plan": cmd_plan, "tune": cmd_tune, "update": cmd_update, "sense": cmd_sense}
     if not a.cmd:
         ap.print_help()
         return 0

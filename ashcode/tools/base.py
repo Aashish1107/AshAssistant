@@ -37,6 +37,9 @@ class ToolContext:
     rlm_max_iterations: int = 20
     rlm_print_limit: int = 8000
     subcall_usage: Dict[str, int] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0})
+    # Ash-Sense: the code index search_code uses, built on first use by make_code_index.
+    code_index: Any = None
+    make_code_index: Any = None
 
     def resolve(self, path: str) -> Path:
         if not path:

@@ -85,6 +85,17 @@ class PythonREPL:
                     os.killpg(self.proc.pid, signal.SIGKILL)
             except Exception:
                 self.proc.kill()
+        if self.proc is not None:
+            try:
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+            for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+                try:
+                    if stream:
+                        stream.close()
+                except Exception:
+                    pass
         self.proc = None
 
     def request(self, msg: Dict[str, Any], timeout: float) -> Dict[str, Any]:

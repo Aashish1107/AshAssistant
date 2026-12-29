@@ -37,7 +37,9 @@ HELP = """Commands:
   /todos                the current plan
   /resume [id]          list saved conversations or resume one
   /permissions          the allow/deny rules
-  /ai <cmd>             the local AI: /ai status | start | stop | models | doctor
+  /watch <command>      run a command; AshCode wakes only when its output changes meaning or errors
+  /index                (re)build the code-search index
+  /ai <cmd>             the local AI: /ai status | start | stop | models | doctor | sense
   /exit                 quit (also Ctrl+D)
 
 Shortcuts:
@@ -48,7 +50,7 @@ Shortcuts:
   Ctrl+C                interrupt AshCode (twice at the prompt to quit)"""
 
 SLASH_COMMANDS = ["/help", "/clear", "/compact", "/mode", "/model", "/models", "/think", "/status",
-                  "/init", "/memory", "/todos", "/resume", "/permissions", "/ai", "/exit", "/quit",
+                  "/init", "/memory", "/todos", "/resume", "/permissions", "/ai", "/exit", "/quit", "/watch", "/index",
                   "/context", "/usage"]
 
 
@@ -131,10 +133,67 @@ class App:
         self.permissions = Permissions(config["permission_mode"], perms.get("allow", []), perms.get("deny", []),
                                        on_always_rule=config.add_allow_rule)
         rlm = config.get("rlm") or {}
-        self.registry = ToolRegistry(default_tools(python=bool(rlm.get("enabled", True))))
+        self.sense_settings = dict(config.get("sense") or {})
+        self.registry = ToolRegistry(default_tools(python=bool(rlm.get("enabled", True)),
+                                                   search=bool(self.sense_settings.get("enabled", True))))
+        self.ctx.make_code_index = self.make_code_index
+        self._embedder = None
         self.agent: Optional[Agent] = None
         self.session = Session(config.home, config.project_root)
         self.pending_notes: List[str] = []
+
+    # ---- Ash-Sense --------------------------------------------------------
+    def embedder(self):
+        """The embedding client, starting the local embedding server if it is installed."""
+        if self._embedder is not None:
+            return self._embedder or None
+        from .sense import Embedder
+        st = self.sense_settings
+        self._embedder = False
+        if not st.get("enabled", True):
+            return None
+        prefix = ""
+        try:
+            from ashai.sense import Sense
+            sense = Sense(st, out=self.ui.info)
+            prefix = sense.query_prefix()
+            if not sense.running() and st.get("auto_start", True) and sense.server_exe() and sense.model_path():
+                self.ui.info("  (starting Ash-Sense, the embedding model, on the CPU)")
+                sense.start()
+        except Exception:
+            pass
+        emb = Embedder(st.get("base_url", "http://127.0.0.1:8090/v1"), st.get("model", ""),
+                       int(st.get("dims", 256)), prefix)
+        if emb.available():
+            self._embedder = emb
+            return emb
+        return None
+
+    def make_code_index(self):
+        from .sense import CodeIndex
+        return CodeIndex(self.config.project_root, self.embedder())
+
+    def watch(self, command: str) -> None:
+        from .sense import Watcher
+        watcher = Watcher(self.embedder(), z=float(self.sense_settings.get("watch_z", 3.0)))
+        how = "meaning changes and errors" if watcher.embedder else "errors (no embedding model)"
+        self.ui.info(f"  watching `{command}`: AshCode wakes on {how}. Ctrl+C stops.")
+
+        def wake(text: str, reason: str) -> None:
+            self.ui.warn(f"  ⚡ woke: {reason}")
+            self._run_safely(f"I'm running `{command}` and watching its output. A new part of it woke you "
+                             f"because {reason}:\n```\n{text[-6000:]}\n```\nIf something is wrong, find the "
+                             "cause and fix it; if it is fine, say so in one line.")
+
+        def tick(windows: int, wakes: int) -> None:
+            if self.ui.interactive and not self.ui.quiet:
+                sys.stdout.write(C.dim(f"\r  {windows} output windows read, {wakes} woke AshCode") + "\033[K")
+                sys.stdout.flush()
+        try:
+            code = watcher.run(command, self.ctx.cwd, wake, tick)
+            self.ui.info(f"\n  `{command}` exited with code {code}; {watcher.wakes}/{watcher.windows} windows woke AshCode")
+        except KeyboardInterrupt:
+            self.ui.info(f"\n  stopped watching ({watcher.wakes}/{watcher.windows} windows woke AshCode)")
 
     def connect(self) -> bool:
         if not ensure_server(self.config, self.client, self.ui):
@@ -299,6 +358,18 @@ class App:
             ui.out("  allow: " + (", ".join(self.permissions.allow) or "(none)"))
             ui.out("  deny:  " + (", ".join(self.permissions.deny) or "(none)"))
             ui.info(f"  saved rules: {self.config.local_settings_path}")
+        elif name == "/watch":
+            if not rest:
+                ui.error("  /watch <command>   e.g. /watch npm run dev")
+            else:
+                self.watch(rest)
+        elif name == "/index":
+            index = self.ctx.code_index or self.make_code_index()
+            self.ctx.code_index = index
+            stats = index.refresh(progress=ui.info)
+            mode = "meaning + keywords" if index.embedder else "keywords only (no embedding model)"
+            ui.info(f"  indexed {stats['files']} files ({stats['changed']} changed, "
+                    f"{stats['embedded']} chunks embedded); search: {mode}")
         elif name == "/ai":
             from ashai.cli import main as ashai_main
             ashai_main(rest.split() or ["status"])

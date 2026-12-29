@@ -52,6 +52,16 @@ DEFAULTS: Dict[str, Any] = {
         "print_limit": 8000,        # characters of printed output the model sees
         "chunk_chars": 40000,
     },
+    # Ash-Sense, from VL-JEPA: a small embedding model (llama.cpp, on the CPU) for
+    # code search by meaning and for /watch. Without it, search uses keywords only.
+    "sense": {
+        "enabled": True,
+        "base_url": "http://127.0.0.1:8090/v1",
+        "model": "qwen3-embedding-0.6b",
+        "dims": 256,
+        "auto_start": True,
+        "watch_z": 3.0,             # wake when a window is this many deviations from usual
+    },
     "local_ai": {
         "memory_profile": "balanced",   # lean | balanced | speed (see ashai.memory)
         "kv_slots": 4,                  # conversations colibri decodes together (Ash-Context sub-calls)

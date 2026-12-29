@@ -12,9 +12,12 @@ from .todo import TodoWrite
 from .web import WebFetch
 
 
-def default_tools(python: bool = False) -> List[Tool]:
+def default_tools(python: bool = False, search: bool = False) -> List[Tool]:
     tools: List[Tool] = [ReadFile(), WriteFile(), EditFile(), Bash(), Glob(), Grep(), ListDir(),
                          WebFetch(), TodoWrite()]
+    if search:
+        from .semantic import SearchCode
+        tools.insert(4, SearchCode())
     if python:
         from .repl import Python
         tools.append(Python())
@@ -33,6 +36,7 @@ class ToolRegistry:
             "shell": "bash", "terminal": "bash", "run": "bash", "run_command": "bash",
             "execute": "bash", "exec": "bash", "powershell": "bash", "cmd": "bash",
             "find": "glob", "find_files": "glob", "search": "grep", "search_files": "grep",
+            "semantic_search": "search_code", "codebase_search": "search_code", "code_search": "search_code",
             "ls": "list_dir", "list": "list_dir", "list_files": "list_dir",
             "fetch": "web_fetch", "todo": "todo_write", "todowrite": "todo_write",
             "repl": "python", "python_repl": "python", "ipython": "python", "code_interpreter": "python",
