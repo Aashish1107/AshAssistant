@@ -4,18 +4,21 @@ Your own local AI coding setup, with nothing sent to the cloud:
 
 - **AshCode** (`ashcode`) is a coding agent for your terminal, in the style of Claude Code. It reads your code, edits files, runs commands and tests, and keeps a plan. It asks before changing anything.
 - **AshAI** (`ashai`) runs the local model. It drives [colibri](https://github.com/JustVugg/colibri), an engine for mixture-of-experts (MoE) models. colibri keeps only the experts ("nodes") each token needs in memory and streams the rest from your SSD, so models much larger than your RAM run on an ordinary PC.
+- **Ash** is the local AI behind AshCode: the model on colibri plus techniques from five research papers (see [Ash](#ash-techniques-from-the-papers) and [docs/ASH_DESIGN.md](docs/ASH_DESIGN.md)).
+- **ashbench** measures AshCode on small coding tasks; **ashtrain** fine-tunes Ash on AshCode's own work.
 - **Ash shell** (`python main.py`) is the original Ash shell. `ash <request>` now asks the local model for the shell command and asks you before running it.
 
-Everything uses only the Python standard library (Python 3.9 or newer). It works on Windows, macOS and Linux.
+AshCode, AshAI and ashbench use only the Python standard library (Python 3.9 or newer); ashtrain needs PyTorch. It works on Windows, macOS and Linux.
 
 ## Quick start
 
 ```bash
 git clone https://github.com/Aashish1107/AshAssistant
 cd AshAssistant
-pip install -e .          # adds the `ashcode` and `ashai` commands (or use: python -m ashcode)
+pip install -e .          # adds ashcode, ashai, ashbench, ashtrain (or use: python -m ashcode)
 
 ashcode setup             # = ashai install: colibri + the best model for this PC (asks before downloading)
+ashai sense install       # optional: the small embedding model for code search and /watch (~0.6 GB)
 cd your/project
 ashcode                   # starts the local model by itself and opens the session
 ```
@@ -72,6 +75,43 @@ Fine-tuning options: `--ram GB` (RAM budget for experts), `--cap N` (slots per l
 
 Other `ashai` commands: `doctor`, `status`, `stop`, `logs`, `update`.
 
+## Ash: techniques from the papers
+
+Five papers were read in full; what each gives Ash, and what was decided, is in [docs/ASH_DESIGN.md](docs/ASH_DESIGN.md).
+
+| Technique | Paper | What it does on your PC |
+|---|---|---|
+| **Ash-Context** | Recursive Language Models (2512.24601) | A `python` tool with a persistent REPL. Tool outputs over 12k characters are stored as variables (`out_1`, …) with a preview instead of filling the prompt. `llm_batch([...])` sends pieces to the model in parallel; on colibri they run on separate KV slots that are decoded together, so each expert read from the disk serves the whole batch. |
+| **KV slots** | RLM + SAR (2111.06483) | `ashai start --kv-slots N` (default 4). Your conversation keeps slot 0, so sub-calls never evict its cache. |
+| **Bounded memory** | SAR | The `lean` memory profile keeps a fixed number of expert slots per layer plus prefetch, so RAM use never grows. |
+| **Ash-Sense** | VL-JEPA (2512.10942) | A 0.6B embedding model (llama.cpp, on the CPU, so the GPU stays with Ash). `search_code` ranks code by meaning plus keywords; `/watch <cmd>` wakes AshCode only when a command's output changes meaning or shows an error. Without the embedder, search falls back to keywords. |
+| **Hidden states** | VL-JEPA | Ash's patch to colibri (`ashai/patches/`, applied by AshAI) adds `x_colibri_hidden`: the model's pooled hidden state for a prompt, which the decision head uses. |
+| **Fine-tuning** | RLM recipe | `ashtrain data` + `ashtrain sft`: QLoRA on AshCode's own successful sessions. |
+| **mHC retrofit** (experiment) | mHC (2512.24880) | `ashtrain mhc-compare`: the same fine-tune with and without Manifold-Constrained Hyper-Connections; colibri gets engine support only if mHC wins. |
+| **Ash-Think** (experiment) | RecursiveMAS (2604.25917) | `ashtrain think`: a RecursiveLink that lets a small model think in latent steps before answering. |
+| **Decision head** | VL-JEPA | `ashtrain head`: picks "which tool next / done?" from Ash's hidden state with one dot product instead of generating text. |
+
+### Measure, then train
+
+```bash
+ashbench run --label baseline                      # 6 self-checking tasks against your model
+ashbench run --label no-repl -- --tool-mode native # pass AshCode options after --
+ashbench compare ~/.ashcode/bench/<a>.json ~/.ashcode/bench/<b>.json
+```
+
+On your PC (64 GB RAM, 8 GB NVIDIA):
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install -e ".[train]"
+ashtrain check                                     # what this GPU can train
+ashtrain data --out sft.jsonl                      # successful sessions -> samples (RLM-style filter)
+ashtrain sft --model Qwen/Qwen3-4B --data sft.jsonl --out runs/sft --load-4bit
+ashtrain mhc-compare --model Qwen/Qwen3-4B --data sft.jsonl --out runs/mhc --load-4bit
+```
+
+Training data comes from ashbench runs, which are labelled by each task's check, and, if you turn on `"trajectories": {"enabled": true}`, from your own sessions rated with `/rate good|bad`. Everything stays on your PC. Fine-tuning Ash-Core itself (the 35B MoE) needs a rented 24–80 GB GPU; 8 GB fits QLoRA of dense models up to about 8B.
+
 ## Using AshCode
 
 ```
@@ -83,11 +123,11 @@ ashcode --mode plan             read-only: investigate and propose, change nothi
 ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-compatible server (Ollama, LM Studio, llama.cpp...)
 ```
 
-**Tools:** `read_file`, `write_file`, `edit_file` (exact, unique replacements, several at once), `bash` (PowerShell or cmd on Windows; the working directory persists between calls), `glob`, `grep` (uses ripgrep when installed), `list_dir`, `web_fetch`, `todo_write`.
+**Tools:** `read_file`, `write_file`, `edit_file` (exact, unique replacements, several at once), `bash` (PowerShell or cmd on Windows; the working directory persists between calls), `glob`, `grep` (uses ripgrep when installed), `search_code` (meaning + keywords), `list_dir`, `web_fetch`, `todo_write`, `python` (Ash-Context REPL with `llm_query` / `llm_batch`).
 
 **Permissions:** reading is always allowed. Edits, commands and web fetches ask first, showing a diff or the command. Answer *2* to always allow that kind of command in this project; the rule is saved to `.ash/settings.local.json`. Modes (`/mode`): `default`, `accept-edits`, `plan` (read-only), `yolo` (never ask; use it in a sandbox). Simple read-only commands such as `git status` or `ls` run without asking.
 
-**In the session:** `/help`, `/clear`, `/compact`, `/mode`, `/model`, `/think on|off`, `/status`, `/init` (writes an `ASH.md` describing your project), `/memory`, `/todos`, `/resume`, `/permissions`, `/ai status|start|stop`. Shortcuts:
+**In the session:** `/help`, `/clear`, `/compact`, `/mode`, `/model`, `/think on|off`, `/status`, `/init` (writes an `ASH.md` describing your project), `/memory`, `/todos`, `/resume`, `/permissions`, `/watch <cmd>`, `/index`, `/rate good|bad`, `/ai status|start|stop|sense`. Shortcuts:
 
 - `!cmd` runs a command yourself and shares its output with AshCode.
 - `#note` adds a note to ASH.md.
@@ -98,7 +138,7 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 
 ### Built for local models
 
-- **Small, stable prompt.** The system prompt plus tool schemas is about 1,800 tokens, compared with 5,000–14,000 for other agent CLIs. It is byte-identical across turns, so colibri's KV-prefix cache only reads what is new. Past reasoning is sent back (`preserve_thinking`) so Qwen3.6's cache keeps matching.
+- **Small, stable prompt.** The system prompt plus tool schemas is about 2,400 tokens, compared with 5,000–14,000 for other agent CLIs. It is byte-identical across turns, so colibri's KV-prefix cache only reads what is new. Past reasoning is sent back (`preserve_thinking`) so Qwen3.6's cache keeps matching.
 - **Tool calls from imperfect models.** If the server refuses native tools, AshCode falls back to text tool calls (`<tool_call>` blocks). It also salvages calls a model wrote as text, accepts sloppy JSON, maps common tool-name aliases, and stops a model that repeats the same failing call.
 - **Context handling.** The context window is read from the server. When it gets close to the limit, AshCode compacts the conversation into a model-written summary (reusing the KV cache); after `context_length_exceeded` it compacts and retries.
 - **Responsive.** It streams answers and reasoning, shows a spinner with the elapsed time while the model reads a long prompt, and Ctrl+C works on Windows too.
@@ -115,7 +155,10 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
   "permissions": {"allow": ["bash(npm test:*)", "edit_file(src/**)"], "deny": ["bash(rm:*)"]},
   "tool_mode": "auto",
   "thinking": null,
-  "local_ai": {"memory_profile": "balanced", "colibri_dir": "", "models_dir": ""}
+  "local_ai": {"memory_profile": "balanced", "kv_slots": 4, "colibri_dir": "", "models_dir": ""},
+  "rlm": {"enabled": true, "offload_chars": 12000, "max_iterations": 20, "max_subcalls": 64},
+  "sense": {"enabled": true, "base_url": "http://127.0.0.1:8090/v1", "model": "qwen3-embedding-0.6b"},
+  "trajectories": {"enabled": false}
 }
 ```
 
@@ -123,14 +166,25 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 
 ```
 ashcode/   the agent: cli.py (REPL, slash commands), agent.py (loop, compaction), llm.py (streaming
-           OpenAI client, tool-call parsing), tools/ (files, shell, search, web, todo),
-           permissions.py, prompts.py, session.py, ui.py
+           OpenAI client, tool-call parsing), tools/ (files, shell, search, web, todo, repl,
+           semantic), sense.py (code index, watcher), permissions.py, prompts.py, session.py, ui.py
 ashai/     the local AI: hardware.py, catalog.py (model choice), memory.py (expert-memory
-           profiles), colibri.py (install/start/stop), cli.py
-tests/     unittest suite with a scripted OpenAI-compatible streaming server
+           profiles, KV slots), colibri.py (install/start/stop, engine patches), sense.py
+           (embedding server), patches/ (Ash's colibri patch), cli.py
+ashbench/  tasks.py (self-checking coding tasks), cli.py (run, compare)
+ashtrain/  data.py, sft.py, mhc.py, latent.py, head.py, cli.py
+docs/      ASH_DESIGN.md: the papers, the decisions, what is built
+tests/     unittest suite with a scripted OpenAI-compatible streaming server (PyTorch tests skip
+           without it)
 main.py, AshAssistant.py   the Ash shell
 ```
 
 Run the tests with `python -m unittest discover -s tests -t .`.
 
 AshAI has also been run against a real colibri checkout: the catalog estimator, `coli serve` started with the lean and balanced memory profiles, AshCode's tool-calling requests accepted by colibri's gateway, auto-start and `stop`. That run used a tiny generated test model, not a downloaded one.
+
+The same holds for the newer work:
+
+- **Ash-Context's parallel sub-calls:** run on a real colibri gateway with 3 KV slots.
+- **The hidden-state patch:** run on the real Qwen3.6 engine. colibri's codec tests and its 518 gateway tests pass with the patch.
+- **Not verified:** speed and quality on a real model; that is what `ashbench` on your PC is for.

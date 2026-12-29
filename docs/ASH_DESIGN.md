@@ -1,7 +1,43 @@
-# Ash: a local LLM for AshCode — design proposal
+# Ash: a local LLM for AshCode — design
 
-**Status: proposal, waiting for your decisions.** Nothing here is built yet. Every
-item marked *decision* needs your OK before I change code.
+**Status: Phase 1 (Tier A) and the Tier B kit are built; see "Decisions" and
+"What is built" below.** Every design change still needs your OK first.
+
+## Decisions (29 Dec 2026)
+
+| # | Question | Your answer | Effect |
+|---|---|---|---|
+| 1 | Tier | A and B | Runtime techniques now, plus the fine-tuning kit; no pretraining |
+| 2 | Your PC | Windows 11, 64 GB RAM, 8 GB NVIDIA GPU, 250 GB for Ash | CUDA backend; QLoRA on dense models up to ~8B locally; Ash-Core's MoE fine-tunes need a rented GPU |
+| 3 | colibri changes | Yes | Engine patch kept in `ashai/patches/`, applied by AshAI |
+| 4 | Embedding runtime | Go ahead | llama.cpp `llama-server --embedding` (CPU) with Qwen3-Embedding-0.6B |
+| 5 | Cloud teacher for training data | Later | Training data is local only for now. If Ash ever trains a VL-JEPA, train it on videos |
+| 6 | Optimize | Via the papers | The components below |
+| – | SSD-tiered KV (SAR) | Skip | At 64 GB the KV cache of Qwen3.6 at 128k is a few GB; no gain on your PC |
+| – | mHC | Retrofit experiment | `ashtrain mhc-compare` first; colibri support only if mHC wins |
+
+## What is built
+
+| Component | Paper | Where | Verified |
+|---|---|---|---|
+| ashbench: 6 self-checking coding tasks, reports, compare | — | `ashbench/` | each task fails unsolved and passes solved; runner end to end |
+| Ash-Context: `python` REPL tool, large outputs stored as variables, `llm_query` / `llm_batch`, budgets (20 calls, 64 sub-calls) | RLM | `ashcode/tools/repl.py` | unit tests; on a real colibri gateway with 3 KV slots, the root on slot 0 and a batch on slots 1–2 decoded together (15 rows in 11 steps) |
+| KV slots: `ashai start --kv-slots` (default 4) | RLM + SAR | `ashai/memory.py` | real colibri |
+| Bounded expert residency: the `lean` profile | SAR | `ashai/memory.py` | existing tests |
+| Ash-Sense: llama.cpp embedder on the CPU, `search_code` (BM25 + embeddings, fused by rank), `/watch`, `/index` | VL-JEPA | `ashai/sense.py`, `ashcode/sense.py` | tests with a stand-in embedder; llama.cpp itself not run here (its downloads are blocked in this sandbox) |
+| colibri patch: `x_colibri_hidden` "last" / "mean" returns the prompt's pooled hidden state | VL-JEPA | `ashai/patches/0001-qwen36-hidden-states.patch` | real Qwen3.6 engine (tiny model), 1 and 3 slots; colibri's codec tests and 518 gateway tests pass |
+| Trajectories, `/rate`, RLM-style dataset builder | RLM | `ashcode/cli.py`, `ashtrain/data.py` | bench run → labelled trajectory → samples |
+| QLoRA SFT, `mhc-compare` | RLM recipe, mHC | `ashtrain/sft.py`, `ashtrain/mhc.py` | tiny Qwen3: retrofit within ~1e-5 of base at init, H_res learns, both runs complete |
+| Ash-Think RecursiveLink (inner + outer stages) | RecursiveMAS | `ashtrain/latent.py` | tiny Qwen3: loss falls, model stays frozen |
+| Decision head (bidirectional InfoNCE) with pure-Python inference | VL-JEPA | `ashtrain/head.py` | synthetic data: >90% held-out accuracy |
+
+Not yet measured: anything on your real model and PC. Run `ashbench` first, then
+turn techniques on or off one at a time and compare runs.
+
+Two deviations from the papers, both recorded in the code:
+
+- the mHC retrofit wraps whole decoder layers, where the paper wraps attention and the MLP separately, and its mixing starts soft rather than at the identity;
+- Ash-Think places its latents after the cached context, where the paper puts them before the question.
 
 Ash is the model side of AshCode: what generates code, calls tools and reads your
 repository, running entirely on your PC. This proposal combines five papers. One
