@@ -39,8 +39,9 @@ def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False) -
     try:
         (work / ".git").mkdir()          # mark the project root for AshCode
         task.setup(work)
+        traj = work / ".ashbench-trajectory.jsonl"
         cmd = [sys.executable, "-m", "ashcode", "-p", "--yolo", "--output-format", "json",
-               *ashcode_args, task.prompt]
+               "--log-trajectory", str(traj), *ashcode_args, task.prompt]
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
         started = time.monotonic()
@@ -69,6 +70,7 @@ def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False) -
             passed, detail = False, f"check failed: {type(error).__name__}: {error}"
         if timed_out:
             passed, detail = False, f"timed out after {task.timeout}s"
+        save_trajectory(traj, task, passed, detail)
         usage = dict(result.get("usage") or {})
         for key, value in (result.get("subcall_usage") or {}).items():
             usage[key] = usage.get(key, 0) + value
@@ -81,6 +83,24 @@ def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False) -
     finally:
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def save_trajectory(path: Path, task: task_mod.Task, passed: bool, detail: str) -> None:
+    """Keep the run's conversation, labelled by the task's own check, for ashtrain."""
+    if not path.exists():
+        return
+    out = bench_dir().parent / "trajectories" / "ashbench.jsonl"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "a", encoding="utf-8") as handle:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    record = json.loads(line)
+                    record["source"] = f"ashbench:{task.id}"
+                    record["outcome"] = {"passed": bool(passed), "task": task.id, "detail": str(detail)[:200]}
+                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except (OSError, ValueError):
+        pass
 
 
 def summarize(rows: List[Dict[str, Any]]) -> Dict[str, Any]:

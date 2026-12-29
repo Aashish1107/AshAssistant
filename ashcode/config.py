@@ -52,6 +52,9 @@ DEFAULTS: Dict[str, Any] = {
         "print_limit": 8000,        # characters of printed output the model sees
         "chunk_chars": 40000,
     },
+    # Training data for ashtrain (Tier B): each request's conversation, saved locally
+    # as JSONL. Off unless you turn it on; /rate good|bad labels the last one.
+    "trajectories": {"enabled": False, "dir": ""},
     # Ash-Sense, from VL-JEPA: a small embedding model (llama.cpp, on the CPU) for
     # code search by meaning and for /watch. Without it, search uses keywords only.
     "sense": {

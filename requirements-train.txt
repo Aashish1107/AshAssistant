@@ -1,0 +1,9 @@
+# Ash's training kit (ashtrain). Not needed to run AshCode or AshAI.
+# On Windows with an NVIDIA card, install the CUDA build of PyTorch first:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+torch>=2.4
+transformers>=4.51
+peft>=0.13
+safetensors
+# 4-bit QLoRA on an 8 GB card (NVIDIA only):
+bitsandbytes>=0.45; platform_system != "Darwin"

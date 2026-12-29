@@ -39,6 +39,7 @@ HELP = """Commands:
   /permissions          the allow/deny rules
   /watch <command>      run a command; AshCode wakes only when its output changes meaning or errors
   /index                (re)build the code-search index
+  /rate good|bad        label the last request for training (with trajectories on)
   /ai <cmd>             the local AI: /ai status | start | stop | models | doctor | sense
   /exit                 quit (also Ctrl+D)
 
@@ -50,7 +51,7 @@ Shortcuts:
   Ctrl+C                interrupt AshCode (twice at the prompt to quit)"""
 
 SLASH_COMMANDS = ["/help", "/clear", "/compact", "/mode", "/model", "/models", "/think", "/status",
-                  "/init", "/memory", "/todos", "/resume", "/permissions", "/ai", "/exit", "/quit", "/watch", "/index",
+                  "/init", "/memory", "/todos", "/resume", "/permissions", "/ai", "/exit", "/quit", "/watch", "/index", "/rate",
                   "/context", "/usage"]
 
 
@@ -213,6 +214,48 @@ class App:
         if self.agent:
             self.session.save(self.agent.messages, {"model": self.client.model, "base_url": self.client.base_url,
                                                      "cwd": str(self.ctx.cwd)})
+            self.record_trajectory()
+
+    def trajectory_path(self) -> Optional[Path]:
+        explicit = getattr(self.args, "log_trajectory", None)
+        if explicit:
+            return Path(explicit)
+        st = self.config.get("trajectories") or {}
+        if not st.get("enabled"):
+            return None
+        base = Path(st["dir"]).expanduser() if st.get("dir") else self.config.home / "trajectories"
+        return base / f"{self.session.id}.jsonl"
+
+    def record_trajectory(self) -> None:
+        """One JSONL line per request, for ashtrain. Local only, and only when enabled."""
+        path = self.trajectory_path()
+        if path is None or not self.agent or not self.agent.messages:
+            return
+        record = {"source": "ashcode", "session": self.session.id, "model": self.client.model,
+                  "cwd": str(self.ctx.cwd), "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                  "messages": [{"role": "system", "content": self.agent.system_prompt}] + self.agent.messages,
+                  "tools": self.registry.schemas(), "usage": dict(self.agent.usage_total),
+                  "error": self.agent.last_error, "rating": None, "outcome": None}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def rate(self, verdict: str) -> None:
+        path = self.trajectory_path()
+        if path is None or not path.exists():
+            self.ui.warn("  Nothing recorded to rate. Turn on trajectories.enabled (or pass --log-trajectory).")
+            return
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines:
+            return
+        last = json.loads(lines[-1])
+        last["rating"] = verdict
+        lines[-1] = json.dumps(last, ensure_ascii=False)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.ui.info(f"  rated the last request {verdict}; ashtrain keeps the good ones")
 
     def resume(self, session_id: Optional[str]) -> bool:
         assert self.agent
@@ -358,6 +401,11 @@ class App:
             ui.out("  allow: " + (", ".join(self.permissions.allow) or "(none)"))
             ui.out("  deny:  " + (", ".join(self.permissions.deny) or "(none)"))
             ui.info(f"  saved rules: {self.config.local_settings_path}")
+        elif name == "/rate":
+            if rest not in ("good", "bad"):
+                ui.error("  /rate good | bad")
+            else:
+                self.rate(rest)
         elif name == "/watch":
             if not rest:
                 ui.error("  /watch <command>   e.g. /watch npm run dev")
@@ -564,6 +612,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-think", dest="thinking", action="store_false", help="ask the model not to reason")
     ap.add_argument("--no-auto-start", action="store_true", help="do not start the local AI by itself")
     ap.add_argument("--output-format", choices=("text", "json"), default="text", help="with -p")
+    ap.add_argument("--log-trajectory", metavar="FILE", help="append this run's conversation to FILE (JSONL)")
     ap.add_argument("--version", action="version", version=f"ashcode {__version__}")
     return ap
 
