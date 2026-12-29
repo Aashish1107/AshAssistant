@@ -12,9 +12,13 @@ from .todo import TodoWrite
 from .web import WebFetch
 
 
-def default_tools() -> List[Tool]:
-    return [ReadFile(), WriteFile(), EditFile(), Bash(), Glob(), Grep(), ListDir(),
-            WebFetch(), TodoWrite()]
+def default_tools(python: bool = False) -> List[Tool]:
+    tools: List[Tool] = [ReadFile(), WriteFile(), EditFile(), Bash(), Glob(), Grep(), ListDir(),
+                         WebFetch(), TodoWrite()]
+    if python:
+        from .repl import Python
+        tools.append(Python())
+    return tools
 
 
 class ToolRegistry:
@@ -31,6 +35,7 @@ class ToolRegistry:
             "find": "glob", "find_files": "glob", "search": "grep", "search_files": "grep",
             "ls": "list_dir", "list": "list_dir", "list_files": "list_dir",
             "fetch": "web_fetch", "todo": "todo_write", "todowrite": "todo_write",
+            "repl": "python", "python_repl": "python", "ipython": "python", "code_interpreter": "python",
         }
 
     def get(self, name: str):

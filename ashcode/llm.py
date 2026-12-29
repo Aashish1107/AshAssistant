@@ -235,6 +235,26 @@ class ChatClient:
         except LLMError:
             return False
 
+    def server_info(self, timeout: float = 3) -> Dict[str, Any]:
+        """What the server says about itself. colibri's /health gives its family
+        ("arch") and its KV slots; other servers return {} here."""
+        if getattr(self, "_server_info", None) is not None:
+            return self._server_info
+        info: Dict[str, Any] = {}
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        req = urllib.request.Request(root + "/health", headers=self._headers(), method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+                if isinstance(data, dict):
+                    info = data
+        except (urllib.error.URLError, OSError, ValueError):
+            info = {}
+        owned = [m.get("owned_by") for m in (self._models_cache or [])]
+        info["colibri"] = bool(info.get("arch")) or "colibri" in owned
+        self._server_info = info
+        return info
+
     def resolve_model(self) -> str:
         if self.model:
             return self.model

@@ -30,6 +30,13 @@ class ToolContext:
     # model never read, or that changed on disk since, is refused.
     read_files: Dict[str, float] = field(default_factory=dict)
     todos: List[Dict[str, Any]] = field(default_factory=list)
+    # Ash-Context (RLM): the session's Python REPL, its per-request limits and the
+    # tokens its sub-calls used.
+    repl: Any = None
+    python_calls: int = 0
+    rlm_max_iterations: int = 20
+    rlm_print_limit: int = 8000
+    subcall_usage: Dict[str, int] = field(default_factory=lambda: {"prompt_tokens": 0, "completion_tokens": 0})
 
     def resolve(self, path: str) -> Path:
         if not path:

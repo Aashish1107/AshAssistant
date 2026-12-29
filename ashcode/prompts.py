@@ -73,8 +73,14 @@ def load_memory(project_root: Path, home: Path) -> List[Dict[str, str]]:
     return found
 
 
+PYTHON_HINT = ("- For inputs too large to read whole (big logs, many files, long command output), use the "
+               "python tool: load or slice them with code, analyze pieces in parallel with llm_batch, then "
+               "aggregate. Outputs too long for the conversation are stored there as variables (out_1, ...).")
+
+
 def build_system_prompt(cwd: Path, project_root: Path, home: Path, shell_kind: str,
-                        model: str, text_tools: Optional[List[Dict[str, Any]]] = None) -> str:
+                        model: str, text_tools: Optional[List[Dict[str, Any]]] = None,
+                        python_tool: bool = False) -> str:
     os_name = {"win32": "Windows", "darwin": "macOS"}.get(sys.platform, platform.system() or sys.platform)
     env = [
         "# Environment",
@@ -85,7 +91,7 @@ def build_system_prompt(cwd: Path, project_root: Path, home: Path, shell_kind: s
         f"- Today's date: {datetime.date.today().isoformat()}",
         f"- Model: {model or 'local model'}",
     ]
-    parts = [BASE_PROMPT, "\n".join(env)]
+    parts = [BASE_PROMPT + ("\n" + PYTHON_HINT if python_tool else ""), "\n".join(env)]
     for memory in load_memory(project_root, home):
         text = memory["text"].strip()
         if text:

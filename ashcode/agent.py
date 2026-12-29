@@ -78,6 +78,9 @@ class Agent:
         self.last_error: Optional[str] = None
         self.system_prompt = ""
         self.on_save: Optional[Callable[[], None]] = None
+        self.rlm = dict(config.get("rlm") or {})
+        self.root_slot: Optional[int] = None
+        self._rlm_ready = False
         self.rebuild_system_prompt()
 
     # ------------------------------------------------------------------
@@ -88,7 +91,40 @@ class Agent:
         text_tools = self.registry.schemas() if self.tool_mode == "text" else None
         self.system_prompt = build_system_prompt(
             self.ctx.cwd, self.ctx.project_root, self.config.home, kind,
-            self.client.model, text_tools)
+            self.client.model, text_tools,
+            python_tool=self.registry.get("python") is not None)
+
+    def setup_rlm(self) -> None:
+        """Ash-Context: give the python tool its REPL, aimed at the same model.
+        On colibri with several KV slots, this conversation keeps slot 0 and the
+        sub-calls use the others, so a batch of sub-calls never evicts its cache."""
+        if self._rlm_ready or self.registry.get("python") is None or not self.rlm.get("enabled", True):
+            return
+        from .tools.repl import PythonREPL
+        info = self.client.server_info()
+        slots: List[int] = []
+        kv = int(info.get("kv_slots") or 1) if info.get("colibri") else 1
+        if info.get("colibri") and kv > 1:
+            self.root_slot = 0
+            slots = list(range(1, kv))
+        self.ctx.rlm_max_iterations = int(self.rlm.get("max_iterations", 20))
+        self.ctx.rlm_print_limit = int(self.rlm.get("print_limit", 8000))
+        if self.ctx.repl is None:
+            self.ctx.repl = PythonREPL(self.ctx.cwd, {
+                "base_url": self.client.base_url, "api_key": self.client.api_key,
+                "model": self.client.model, "colibri": bool(info.get("colibri")), "slots": slots,
+                "max_subcalls": int(self.rlm.get("max_subcalls", 64)),
+                "subcall_max_tokens": int(self.rlm.get("subcall_max_tokens", 1024)),
+                "subcall_timeout": float(self.rlm.get("subcall_timeout", 600)),
+                "subcall_thinking": bool(self.rlm.get("subcall_thinking", False)),
+                "chunk_chars": int(self.rlm.get("chunk_chars", 40000)),
+                "temperature": self.config.get("temperature"),
+            })
+        self._rlm_ready = True
+
+    def close(self) -> None:
+        if self.ctx.repl is not None:
+            self.ctx.repl.stop()
 
     def detect_context_window(self) -> int:
         if not self.context_window:
@@ -113,6 +149,8 @@ class Agent:
         if "qwen3.6" in model or "qwen36" in model:
             # Send past reasoning back so colibri's KV prefix cache can reuse it.
             opts["preserve_thinking"] = True
+        if self.root_slot is not None:
+            opts["cache_slot"] = self.root_slot
         return opts
 
     def _wire_messages(self) -> List[Dict[str, Any]]:
@@ -146,10 +184,17 @@ class Agent:
     def run(self, user_text: str) -> str:
         """One user message, as many model calls and tool runs as it takes."""
         self.detect_context_window()
+        self.setup_rlm()
         self._maybe_compact()
         self.messages.append({"role": "user", "content": user_text})
         self._recent_calls = []
         self.last_error = None
+        self.ctx.python_calls = 0
+        if self.ctx.repl is not None:
+            try:
+                self.ctx.repl.reset_budget()
+            except Exception:
+                pass
         final_text = ""
         max_turns = int(self.config.get("max_turns") or 60)
         try:
@@ -340,7 +385,22 @@ class Agent:
         self.ui.tool_result(result.summary or ("error" if result.is_error else "done"),
                             is_error=result.is_error, display=result.display,
                             kind="todo" if tool.name == "todo_write" else "")
-        return truncate(result.output, self.ctx.output_limit), True
+        return self._fit_output(tool.name, result.output), True
+
+    def _fit_output(self, tool_name: str, output: str) -> str:
+        """A long output goes into a REPL variable instead of the prompt (Ash-Context),
+        so the model sees a preview and works on the rest with code."""
+        threshold = int(self.rlm.get("offload_chars", 12000))
+        if (self.ctx.repl is not None and tool_name != "python" and self.rlm.get("enabled", True)
+                and len(output) > threshold):
+            try:
+                from .tools.repl import preview
+                name = self.ctx.repl.store(output)
+                self.ui.info(f"     (stored {len(output):,} characters in the python variable {name})")
+                return preview(output, name)
+            except Exception:
+                pass
+        return truncate(output, self.ctx.output_limit)
 
     # ------------------------------------------------------------------
     # context management

@@ -14,7 +14,7 @@ Reply = Union[Dict[str, Any], Callable[[Dict[str, Any]], Dict[str, Any]]]
 class FakeLLM:
     def __init__(self, replies: List[Reply], context_length: int = 32768,
                  reject_tools: bool = False, model_id: str = "fake-model", chunk: int = 7,
-                 reasoning: str = ""):
+                 reasoning: str = "", health: Optional[Dict[str, Any]] = None):
         self.replies = list(replies)
         self.requests: List[Dict[str, Any]] = []
         self.context_length = context_length
@@ -22,6 +22,8 @@ class FakeLLM:
         self.model_id = model_id
         self.chunk = chunk
         self.reasoning = reasoning
+        self.health = health
+        self.lock = threading.Lock()
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -37,6 +39,9 @@ class FakeLLM:
                 self.wfile.write(body)
 
             def do_GET(self):
+                if self.path.rstrip("/") == "/health" and owner.health is not None:
+                    self._json(200, owner.health)
+                    return
                 if self.path.rstrip("/") == "/v1/models":
                     self._json(200, {"object": "list", "data": [
                         {"id": owner.model_id, "object": "model", "context_length": owner.context_length}]})
@@ -46,16 +51,24 @@ class FakeLLM:
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length) or b"{}")
-                owner.requests.append(body)
+                with owner.lock:
+                    owner.requests.append(body)
                 if owner.reject_tools and body.get("tools"):
                     self._json(400, {"error": {"message": "tool calling is not supported by this engine",
                                                "type": "invalid_request_error"}})
                     return
-                if not owner.replies:
-                    reply: Dict[str, Any] = {"content": "(no more scripted replies)"}
+                if body.get("stream") is False and owner.subcall is not None:
+                    reply = owner.subcall(body)
                 else:
-                    item = owner.replies.pop(0)
+                    with owner.lock:
+                        item = owner.replies.pop(0) if owner.replies else {"content": "(no more scripted replies)"}
                     reply = item(body) if callable(item) else item
+                if body.get("stream") is False and not reply.get("status"):
+                    self._json(200, {"id": "chatcmpl-1", "object": "chat.completion", "model": owner.model_id,
+                                     "choices": [{"index": 0, "finish_reason": "stop",
+                                                  "message": {"role": "assistant", "content": reply.get("content", "")}}],
+                                     "usage": {"prompt_tokens": 50, "completion_tokens": 10}})
+                    return
                 if reply.get("status"):
                     self._json(reply["status"], {"error": {"message": reply.get("error", "error"),
                                                            "code": reply.get("code", "")}})
@@ -95,6 +108,8 @@ class FakeLLM:
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
 
+        # Non-streaming requests (the python tool's llm_query/llm_batch) go here when set.
+        self.subcall: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 

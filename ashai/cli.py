@@ -194,8 +194,9 @@ def cmd_start(a) -> int:
         return 0
     profile = a.memory or local.get("memory_profile", "balanced")
     hw = detect(local.get("models_dir") or None)
+    slots = a.kv_slots if a.kv_slots is not None else int(local.get("kv_slots", 4) or 1)
     plan = build_plan(profile, hw, ram_gb=a.ram, cap=a.cap, pin_gb=a.pin_gb,
-                      prefetch=a.prefetch, direct=a.direct)
+                      prefetch=a.prefetch, direct=a.direct, kv_slots=slots)
     print(f"Starting colibri · {plan.describe()}")
     print(f"  {PROFILE_TEXT[plan.profile]}")
     if a.save:
@@ -336,6 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--prefetch", action="store_true", help="router-lookahead expert prefetch (PILOT=1)")
     ps.add_argument("--direct", action="store_true", help="O_DIRECT expert reads (DIRECT=1); measure on your disk")
     ps.add_argument("--ctx", type=int, help="context length in tokens")
+    ps.add_argument("--kv-slots", type=int, help="conversations decoded together (default 4; 1 = off)")
     ps.add_argument("--foreground", action="store_true", help="run in this terminal")
     ps.add_argument("--save", action="store_true", help="remember --memory for next time")
     ps.add_argument("--timeout", type=float, default=1800, help="seconds to wait for the model to load")

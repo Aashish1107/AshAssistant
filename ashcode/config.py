@@ -39,8 +39,22 @@ DEFAULTS: Dict[str, Any] = {
     "shell": "auto",             # auto | bash | sh | powershell | cmd
     "request_timeout": 3600,     # seconds; a local prefill can take minutes
     "auto_start_local_ai": True, # start colibri when the local server is down
+    # Ash-Context, from "Recursive Language Models": a persistent Python REPL where
+    # large outputs live as variables and the model can call itself on pieces.
+    "rlm": {
+        "enabled": True,
+        "offload_chars": 12000,     # tool outputs longer than this go into a REPL variable
+        "max_iterations": 20,       # python tool calls per request (the paper's RLVR cap)
+        "max_subcalls": 64,         # llm_query/llm_batch prompts per request
+        "subcall_max_tokens": 1024,
+        "subcall_timeout": 600,
+        "subcall_thinking": False,
+        "print_limit": 8000,        # characters of printed output the model sees
+        "chunk_chars": 40000,
+    },
     "local_ai": {
         "memory_profile": "balanced",   # lean | balanced | speed (see ashai.memory)
+        "kv_slots": 4,                  # conversations colibri decodes together (Ash-Context sub-calls)
         "colibri_dir": "",              # empty: ~/.ashcode/colibri
         "models_dir": "",               # empty: colibri's default (~/colibri-models)
     },

@@ -85,7 +85,8 @@ def ensure_server(config: Config, client: ChatClient, ui: UI) -> bool:
                "Or use any OpenAI-compatible server: ashcode --base-url http://host:port/v1")
         return False
     mgr = Colibri.from_settings(local, out=ui.info)
-    plan = build_plan(local.get("memory_profile", "balanced"), detect(local.get("models_dir") or None))
+    plan = build_plan(local.get("memory_profile", "balanced"), detect(local.get("models_dir") or None),
+                      kv_slots=int(local.get("kv_slots", 4) or 1))
     model_name = (cfg.get("model") or {}).get("name") or Path(cfg.get("model_dir", "")).name
     ui.info(f"Starting the local AI: {model_name} on colibri ({plan.describe()})")
     try:
@@ -129,7 +130,8 @@ class App:
         perms = config.get("permissions") or {}
         self.permissions = Permissions(config["permission_mode"], perms.get("allow", []), perms.get("deny", []),
                                        on_always_rule=config.add_allow_rule)
-        self.registry = ToolRegistry(default_tools())
+        rlm = config.get("rlm") or {}
+        self.registry = ToolRegistry(default_tools(python=bool(rlm.get("enabled", True))))
         self.agent: Optional[Agent] = None
         self.session = Session(config.home, config.project_root)
         self.pending_notes: List[str] = []
@@ -144,6 +146,8 @@ class App:
             return False
         self.agent = Agent(self.config, self.client, self.registry, self.permissions, self.ui, self.ctx)
         self.agent.on_save = self.save
+        import atexit
+        atexit.register(self.agent.close)
         return True
 
     def save(self) -> None:
@@ -311,6 +315,11 @@ class App:
         self.ui.out(f"  model:       {self.client.model} @ {self.client.base_url}")
         self.ui.out(f"  context:     ~{used:,} / {window:,} tokens ({used / max(window, 1) * 100:.0f}%)")
         self.ui.out(f"  tokens:      {u['prompt_tokens']:,} read, {u['completion_tokens']:,} written this session")
+        sc = self.ctx.subcall_usage
+        if sc["prompt_tokens"] or sc["completion_tokens"]:
+            self.ui.out(f"  sub-calls:   {sc['prompt_tokens']:,} read, {sc['completion_tokens']:,} written (python tool)")
+        if self.agent.root_slot is not None:
+            self.ui.out(f"  KV slots:    this conversation on slot {self.agent.root_slot}; sub-calls on the others")
         self.ui.out(f"  tool calls:  {self.agent.tool_mode}   permissions: {self.permissions.mode}   shell: {kind}")
         self.ui.out(f"  cwd:         {self.ctx.cwd}")
         self.ui.out(f"  session:     {self.session.id}")
@@ -532,6 +541,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps({"result": answer, "model": app.client.model, "session_id": app.session.id,
                               "seconds": round(time.monotonic() - started, 1),
                               "usage": app.agent.usage_total,
+                              "subcall_usage": app.ctx.subcall_usage,
                               **({"error": app.agent.last_error} if app.agent.last_error else {})}, indent=2))
         return 1 if app.agent and app.agent.last_error else 0
 

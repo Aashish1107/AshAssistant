@@ -18,6 +18,11 @@ The profiles map onto colibri's documented knobs (docs/tuning.md, docs/ENVIRONME
   PIPE=1        overlap expert disk reads with compute (byte-identical output)
   PILOT=1       router-lookahead prefetch of the next layer's experts
   DIRECT=1      O_DIRECT expert reads: often faster on NVMe, measure on yours
+  --kv-slots N  N conversations decoded together (Ash-Context's parallel sub-calls)
+
+"lean" is the strict form of SAR's bounded residency (arXiv 2111.06483): a fixed
+number of expert slots per layer plus the loader's prefetch, so memory use never
+grows; the router's gated sum over experts is exact whatever is resident.
 None of them changes the model's output: placement only changes speed.
 """
 
@@ -62,7 +67,7 @@ class MemoryPlan:
 def build_plan(profile: str = "balanced", hw: Optional[Hardware] = None, *,
                ram_gb: Optional[int] = None, cap: Optional[int] = None,
                pin_gb: Optional[float] = None, prefetch: bool = False,
-               direct: bool = False) -> MemoryPlan:
+               direct: bool = False, kv_slots: Optional[int] = None) -> MemoryPlan:
     profile = profile if profile in PROFILE_TEXT else "balanced"
     plan = MemoryPlan(profile=profile)
     plan.env["PIPE"] = "1"
@@ -89,6 +94,11 @@ def build_plan(profile: str = "balanced", hw: Optional[Hardware] = None, *,
     if cap:
         plan.args += ["--cap", str(int(cap))]
         plan.auto_tier = False if profile == "lean" else plan.auto_tier
+    if kv_slots and int(kv_slots) > 1:
+        # Ash-Context (RLM): the conversation on slot 0, parallel sub-calls on the others,
+        # decoded together so each expert read serves every slot (docs/api.md, KV contexts).
+        plan.args += ["--kv-slots", str(min(16, int(kv_slots)))]
+        plan.notes.append(f"{min(16, int(kv_slots))} KV slots: parallel sub-calls share each expert read")
     if prefetch:
         plan.env["PILOT"] = "1"
     if direct:
