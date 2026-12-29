@@ -99,3 +99,64 @@ class HardwareTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PatchTests(unittest.TestCase):
+    def test_apply_revert_and_conflict(self):
+        import subprocess
+        import ashai.colibri as colibri_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "colibri"
+            (repo / "c").mkdir(parents=True)
+            (repo / "c" / "coli").write_text("print('coli')\n")
+            (repo / "c" / "engine.c").write_text("int main(void){return 0;}\n")
+            run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, check=True)
+            run("init", "-q")
+            run("-c", "user.email=t@t", "-c", "user.name=t", "add", ".")
+            run("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
+            patches = Path(tmp) / "patches"
+            patches.mkdir()
+            (repo / "c" / "engine.c").write_text("int main(void){return 1;}\n")
+            diff = subprocess.run(["git", "-C", str(repo), "diff"], capture_output=True, text=True).stdout
+            run("checkout", "-q", "--", ".")
+            (patches / "0001-test.patch").write_text(diff)
+            old = colibri_mod.PATCH_DIR
+            colibri_mod.PATCH_DIR = patches
+            try:
+                mgr = Colibri(repo, out=lambda s: None)
+                patch = mgr.patches()[0]
+                self.assertEqual(mgr.patch_state(patch), "applicable")
+                self.assertEqual(mgr.apply_patches(), {"0001-test.patch": "applied"})
+                self.assertIn("return 1", (repo / "c" / "engine.c").read_text())
+                self.assertEqual(mgr.apply_patches(), {"0001-test.patch": "applied"})   # idempotent
+                mgr.revert_patches()
+                self.assertEqual(mgr.patch_state(patch), "applicable")
+                (repo / "c" / "engine.c").write_text("int main(void){return 7;}\n")     # upstream moved
+                self.assertEqual(mgr.apply_patches(), {"0001-test.patch": "conflict"})
+            finally:
+                colibri_mod.PATCH_DIR = old
+
+    def test_shipped_patch_is_a_unified_diff(self):
+        shipped = sorted((Path(__file__).resolve().parents[1] / "ashai" / "patches").glob("*.patch"))
+        self.assertTrue(shipped)
+        text = shipped[0].read_text()
+        for path in ("c/qwen36.c", "c/openai_server.py", "c/decode_batch.h", "c/serve_codec.h"):
+            self.assertIn(f"+++ b/{path}", text)
+
+
+class HiddenStateClientTests(unittest.TestCase):
+    def test_hidden_state(self):
+        from ashcode.llm import ChatClient, LLMError
+        from tests.fake_server import FakeLLM
+        with FakeLLM([]) as server:
+            server.subcall = lambda body: ({"content": "x", "hidden": {"pooling": body["x_colibri_hidden"],
+                                                                        "dim": 3, "rows": 1,
+                                                                        "embedding": [0.1, 0.2, 0.3]}}
+                                           if body.get("x_colibri_hidden") else {"content": "x"})
+            client = ChatClient(server.base_url)
+            h = client.hidden_state([{"role": "user", "content": "hi"}], "mean")
+            self.assertEqual((h["pooling"], h["dim"]), ("mean", 3))
+            self.assertEqual(server.requests[-1]["max_tokens"], 1)
+            server.subcall = lambda body: {"content": "x"}
+            with self.assertRaises(LLMError):
+                client.hidden_state([{"role": "user", "content": "hi"}])

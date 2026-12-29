@@ -1,0 +1,351 @@
+diff --git a/c/decode_batch.h b/c/decode_batch.h
+index b57eece..00a1907 100644
+--- a/c/decode_batch.h
++++ b/c/decode_batch.h
+@@ -34,6 +34,7 @@ typedef struct {
+                      * volta e ogni opzione paga solo i propri token. */
+     float temperature, top_p;
+     int logprobs;   /* requested per-token top-k count; 0 = channel off (opt-in) */
++    int hidden;     /* SUBMIT hidden=1|2: pool the prompt's final hidden state (1 last, 2 mean) */
+     int tok_ids;    /* 1 = payload is ASCII token ids, not raw prompt text */
+     int has_seed;   /* SUBMIT seed=<n>: this request's sampler starts from `seed` */
+     unsigned long long seed;   /* a signed 64-bit value's two's complement bits */
+@@ -79,7 +80,7 @@ static inline const char *coli_submit_seed(const char *p, unsigned long long *ou
+ 
+ static inline int coli_submit_ext(const char *p, ColiSubmit *s)
+ {
+-    int seen = 0, seen_logprobs = 0, seen_ids = 0, seen_pin = 0, seen_seed = 0;
++    int seen = 0, seen_logprobs = 0, seen_ids = 0, seen_pin = 0, seen_seed = 0, seen_hidden = 0;
+     while (*p == ' ' || *p == '\t') p++;
+     while (*p) {
+         char key[16];
+@@ -116,6 +117,10 @@ static inline int coli_submit_ext(const char *p, ColiSubmit *s)
+             if (seen_pin || val > 1) return 0;
+             seen_pin = 1;
+             s->pin = val;
++        } else if (!strcmp(key, "hidden")) {     /* pooled final hidden state: 1 last, 2 mean */
++            if (seen_hidden || val > 2) return 0;
++            seen_hidden = 1;
++            s->hidden = val;
+         } else {
+             return 0;                            /* unknown key */
+         }
+diff --git a/c/openai_server.py b/c/openai_server.py
+index 9eaeca9..2869ecb 100644
+--- a/c/openai_server.py
++++ b/c/openai_server.py
+@@ -8,6 +8,9 @@ import collections
+ import contextlib
+ import hashlib
+ import json
++import struct
++import binascii
++import base64
+ import math
+ import os
+ import select
+@@ -8383,6 +8386,26 @@ def seed_option(body, honoured):
+     return seed
+ 
+ 
++def hidden_option(body, stream, engine):
++    """`x_colibri_hidden`: "last" or "mean" asks for the prompt's pooled final hidden state
++    (the reply's `hidden` field). 0 when absent. Refused by name with streaming, or on an
++    engine whose CAPS line did not announce hidden=1."""
++    value = body.get("x_colibri_hidden")
++    if value in (None, False):
++        return 0
++    mode = {"last": 1, "mean": 2, True: 1}.get(value)
++    if mode is None:
++        raise APIError(400, "`x_colibri_hidden` must be \"last\" or \"mean\".", "x_colibri_hidden")
++    if stream:
++        raise APIError(400, "`x_colibri_hidden` is not supported together with `stream`.",
++                       "x_colibri_hidden", "unsupported_parameter")
++    caps = getattr(engine, "caps", None) or {}
++    if caps.get("hidden") != "1":
++        raise APIError(400, f"the {ARCH} engine does not return hidden states.",
++                       "x_colibri_hidden", "unsupported_parameter")
++    return mode
++
++
+ def _engine_extension_args(engine_k, seed=None):
+     """The `Engine.generate()` keyword arguments that carry this request's SUBMIT
+     extension, built once from the parsed options and spread at each call site.
+@@ -9524,6 +9547,22 @@ class Engine:
+                             if lv["first"] is None:
+                                 lv["first"] = t
+                     entry.events.put(("data", data if record is None else (data, record)))
++                elif kind == "HIDDEN" and len(fields) == 6:
++                    # SUBMIT hidden=1|2 (AshCode): the prompt's pooled final hidden state,
++                    # one line, before the first DATA of an opted-in request.
++                    request_id = fields[1]
++                    try:
++                        dim, rows = int(fields[2]), int(fields[3])
++                        raw = base64.b64decode(fields[5], validate=True)
++                    except (ValueError, binascii.Error):
++                        raise RuntimeError("invalid engine HIDDEN frame")
++                    if dim <= 0 or len(raw) != 4 * dim:
++                        raise RuntimeError("invalid engine HIDDEN size")
++                    with self.pending_lock:
++                        entry = self.pending.get(request_id)
++                    if entry is not None and entry.failed is None:
++                        entry.events.put(("hidden", {"pooling": fields[4], "dim": dim, "rows": rows,
++                                                     "embedding": list(struct.unpack(f"<{dim}f", raw))}))
+                 elif kind == "TOOL" and len(fields) == 3:
+                     # Opaque, request-scoped structured output. K3 emits an
+                     # initial zero-byte frame before generation so DATA marker
+@@ -9882,7 +9921,7 @@ class Engine:
+     def generate(self, prompt, max_tokens, temperature, top_p, on_text, cache_slot=0,
+                  cancelled=None, grammar=None, stopped=None, on_accept=None, audio=None,
+                  on_tool=None, image=None, logprobs=0, pin=False, on_echo=None,
+-                 gbytes_before_ext=False, seed=None, think_budget=None):
++                 gbytes_before_ext=False, seed=None, think_budget=None, hidden=0, on_hidden=None):
+         if isinstance(cache_slot, bool) or not isinstance(cache_slot, int) or not 0 <= cache_slot < self.kv_slots:
+             raise APIError(400, "Invalid cache slot.", "cache_slot")
+         # GLM's ids=1 intake consumes decimal token IDs directly, without a
+@@ -9965,6 +10004,8 @@ class Engine:
+             ext += " ids=1"
+         if seed is not None:
+             ext += f" seed={int(seed)}"
++        if hidden:
++            ext += f" hidden={int(hidden)}"
+         # `gbytes_before_ext` asks for the 7th numeric field ahead of the extension keys
+         # even with no grammar or audio payload to describe. It defaults to False, so
+         # every caller that does not ask keeps the wire it had.
+@@ -10120,6 +10161,10 @@ class Engine:
+                 _accept({"prompt_tokens": None})
+                 if on_echo is not None:
+                     on_echo(value)
++            elif kind == "hidden":
++                _accept({"prompt_tokens": None})
++                if on_hidden is not None:
++                    on_hidden(value)
+             elif kind == "tool":
+                 _accept({"prompt_tokens": None})
+                 produced = True
+@@ -12255,6 +12300,8 @@ class APIHandler(BaseHTTPRequestHandler):
+         (maximum, temperature, top_p, grammar, engine_k, echo, display_k, seed,
+          stop_sequences, ignore_leading_stop, cache_slot, stream, include_usage) = (
+             self._generation_request_options(body, chat))
++        hidden_mode = hidden_option(body, stream, self.server.engine)
++        hidden_states = []
+         n = body.get("n", 1)
+         if n is None:
+             n = 1
+@@ -12350,6 +12397,8 @@ class APIHandler(BaseHTTPRequestHandler):
+                         **({"audio": audio} if audio else {}),
+                         **({"image": image} if image is not None else {}),
+                         **({"on_echo": prompt_echoes.append} if engine_k and echo else {}),
++                        **({"hidden": hidden_mode, "on_hidden": hidden_states.append,
++                            **_engine_gbytes_args()} if hidden_mode and choice_index == 0 else {}),
+                         **extension())
+                     if channels:
+                         channels.finish()
+@@ -12438,6 +12487,8 @@ class APIHandler(BaseHTTPRequestHandler):
+                          "model": self.server.model_id, "choices": choices, "usage": self.usage(total_stats)}
+                 if compaction:
+                     reply["compaction"] = compaction
++                if hidden_states:
++                    reply["hidden"] = hidden_states[0]
+                 self.send_json(200, reply, request_id, queue_headers)
+                 return
+ 
+diff --git a/c/qwen36.c b/c/qwen36.c
+index 029db39..b57fd4f 100644
+--- a/c/qwen36.c
++++ b/c/qwen36.c
+@@ -9241,6 +9241,14 @@ static void serve_echo(const char *id, int pos, int token, const float *lo, int
+  * the prompt (clef_head.h). When set, step() writes them here, [S, hidden]; the
+  * DECIDE path sets it around its one prefill and nothing else ever does. */
+ static float *g_hidden_sink = NULL;
++/* SUBMIT hidden=1|2 (AshCode's decision head, Ash-Sense): the prompt's final-normed
++ * hidden state, pooled while the prefill reads it -- the last position (1) or the mean
++ * of every position read (2) -- and sent as one HIDDEN frame before the first token.
++ * Off (0) for every other request, so the chat path is the one it was. */
++static int     g_hidden_pool = 0;
++static double *g_hidden_acc = NULL;
++static float  *g_hidden_last = NULL;
++static long    g_hidden_rows = 0;
+ 
+ static void q36_seq_swap(Model *m, Q36Seq *q);   /* below: a chain swaps a conversation in to rebuild it */
+ /* KV_SLOTS > 1 with COLI_KV_PLAN (coli_kv_plan.h): the conversations whose places on the device hold
+@@ -9442,7 +9450,7 @@ static float *step_ex_control(Model *m, const int *ids, int S, int pos_base, int
+     if (m->graph) {
+         /* a verify (q36_spec_step): every row's logits, the state after each of its first rows copied */
+         int verify = nlogits == S && S > 1 && S <= Q36_SPEC_ROWS && m->snap_rows == S - 1;
+-        if ((nlogits != 1 && !verify) || g_hidden_sink) {
++        if ((nlogits != 1 && !verify) || g_hidden_sink || g_hidden_pool) {
+             fprintf(stderr, "[qwen36-metal] the Metal graph returns the last row, or every row of a verify\n");
+             exit(1);
+         }
+@@ -9500,7 +9508,7 @@ static float *step_ex_control(Model *m, const int *ids, int S, int pos_base, int
+ #ifndef QWEN36_NO_MAIN
+         echo = g_echo_k > 0 && g_echo_id && S > 1;
+ #endif
+-        if (g_hidden_sink || g_q36_mtp.on) echo = 1;   /* the head reads every row */
++        if (g_hidden_sink || g_hidden_pool || g_q36_mtp.on) echo = 1;   /* the head reads every row */
+         chain_logit = falloc((int64_t)nlogits * c->vocab);
+         g_q36_ctl = control;
+         chain_n = q36c_forward(m, x, S, pos_base, lf, echo, nlogits, chain_logit, &rows_only);
+@@ -9526,9 +9534,9 @@ static float *step_ex_control(Model *m, const int *ids, int S, int pos_base, int
+         prompt_echo = g_echo_k > 0 && g_echo_id && S > 1;
+         echo = prompt_echo;
+ #endif
+-        if (g_hidden_sink || g_q36_mtp.on) echo = 1;   /* the head reads every row */
++        if (g_hidden_sink || g_hidden_pool || g_q36_mtp.on) echo = 1;   /* the head reads every row */
+         /* Q36_GREEDY_CARD: the caller wants the argmax only; the card picks it, no logits down */
+-        const int card_greedy = !prompt_echo && !g_hidden_sink && !lf && q36cc_greedy_ok(m, S, nlogits);
++        const int card_greedy = !prompt_echo && !g_hidden_sink && !g_hidden_pool && !lf && q36cc_greedy_ok(m, S, nlogits);
+         if (!card_greedy) chain_logit = falloc((int64_t)nlogits * c->vocab);
+         g_q36_ctl = control;
+         chain_n = q36cc_forward(m, x, S, pos_base, lf, echo, nlogits, chain_logit, &rows_only);
+@@ -9558,6 +9566,13 @@ static float *step_ex_control(Model *m, const int *ids, int S, int pos_base, int
+         for (int s = 0; s < S; s++)
+             rmsnorm_row(g_hidden_sink + (int64_t)s*D, x + (int64_t)s*D, m->final_norm, D, c->eps);
+     }
++    if (g_hidden_pool && S > 0 && g_hidden_last) {
++        for (int s = g_hidden_pool == 1 ? S - 1 : 0; s < S; s++) {
++            rmsnorm_row(g_hidden_last, x + (int64_t)s*D, m->final_norm, D, c->eps);
++            if (g_hidden_pool == 2) for (int d = 0; d < D; d++) g_hidden_acc[d] += g_hidden_last[d];
++            g_hidden_rows++;
++        }
++    }
+ #ifdef COLI_CUDA
+     /* DFlash2's drafter: the chain put this forward's rows in its cache when it ran every layer */
+     if (g_q36_df.on) df_note(&g_q36_df, ids, S, pos_base, m->kvp.fed, m->kvp.len);
+@@ -11464,6 +11479,7 @@ static int *read_int_array(jval *o, const char *key, int *n_out) {
+ typedef struct { char id[64]; int slot, max_tok; float temp, top_p; char *payload; int plen;
+                  int logprobs;   /* SUBMIT logprobs=k: 0 = canale spento (opt-in) */
+                  int pin;        /* SUBMIT pin=1: fotografa lo stato dopo il prefill */
++                 int hidden;     /* SUBMIT hidden=1|2: the HIDDEN frame after the prefill (1 last, 2 mean) */
+                  int has_seed; uint64_t rng;   /* SUBMIT seed=<n>: per-request sampler state (#1698) */
+                } ServeReq;
+ 
+@@ -11534,7 +11550,7 @@ static int serve_read_req(FILE *in, FILE *out, ServeReq *q){
+     case COLI_SERVE_COMMAND_SUBMIT:
+         if(c.payload_bytes > Q36_MAX_PROMPT_BYTES){ coli_serve_command_dispose(&c); coli_serve_write_error(out, q->id, "bad submit header"); return 0; }
+         q->slot = c.slot; q->max_tok = c.max_tokens; q->temp = c.temperature; q->top_p = c.top_p;
+-        q->logprobs = c.logprobs; q->pin = c.pin;
++        q->logprobs = c.logprobs; q->pin = c.pin; q->hidden = c.hidden;
+         q->has_seed = c.has_seed; q->rng = c.has_seed ? coli_rng_seed(c.seed) : 0;
+         q->plen = (int)c.payload_bytes;
+         q->payload = (char *)coli_serve_command_take_payload(&c);
+@@ -11575,6 +11591,46 @@ static void serve_echo(const char *id, int pos, int token, const float *lo, int
+     fputc('\n',stdout); fflush(stdout);
+ }
+ 
++/* HIDDEN <id> <dim> <rows> <pooling> <base64 of dim float32, little-endian>: one line. */
++static void q36_hidden_begin(Model *m, int mode){
++    g_hidden_pool = mode == 1 || mode == 2 ? mode : 0;
++    g_hidden_rows = 0;
++    if (!g_hidden_pool) return;
++    int D = m->c.hidden;
++    free(g_hidden_acc); free(g_hidden_last);
++    g_hidden_acc = (double *)calloc((size_t)D, sizeof(double));
++    g_hidden_last = (float *)calloc((size_t)D, sizeof(float));
++    if (!g_hidden_acc || !g_hidden_last) g_hidden_pool = 0;
++}
++
++static void q36_hidden_end(Model *m, const char *id){
++    if (g_hidden_pool && id && g_hidden_rows > 0) {
++        static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++        int D = m->c.hidden;
++        float *v = (float *)malloc((size_t)D * sizeof(float));
++        char *enc = (char *)malloc(((size_t)D * 4 + 2) / 3 * 4 + 1);
++        if (v && enc) {
++            for (int d = 0; d < D; d++)
++                v[d] = g_hidden_pool == 2 ? (float)(g_hidden_acc[d] / (double)g_hidden_rows) : g_hidden_last[d];
++            const unsigned char *b = (const unsigned char *)v;
++            size_t n = (size_t)D * 4, o = 0;
++            for (size_t i = 0; i < n; i += 3) {
++                unsigned t = (unsigned)b[i] << 16 | (i + 1 < n ? (unsigned)b[i+1] << 8 : 0) | (i + 2 < n ? b[i+2] : 0);
++                enc[o++] = b64[t >> 18 & 63]; enc[o++] = b64[t >> 12 & 63];
++                enc[o++] = i + 1 < n ? b64[t >> 6 & 63] : '=';
++                enc[o++] = i + 2 < n ? b64[t & 63] : '=';
++            }
++            enc[o] = 0;
++            printf("HIDDEN %s %d %ld %s %s\n", id, D, g_hidden_rows, g_hidden_pool == 2 ? "mean" : "last", enc);
++            fflush(stdout);
++        }
++        free(v); free(enc);
++    }
++    g_hidden_pool = 0; g_hidden_rows = 0;
++    free(g_hidden_acc); free(g_hidden_last);
++    g_hidden_acc = NULL; g_hidden_last = NULL;
++}
++
+ static void serve_data(const char *id, const char *p, int n){
+     if(n<=0) return;
+     printf("DATA %s %d\n",id,n);
+@@ -11988,7 +12044,7 @@ static int q36_serve_start(Model *m, ServeReq *q, int **ids_out, int *np_out, fl
+     }
+     /* a retry, an edited or re-rendered last answer: back to where the last prompt ended */
+     const float *pes_logit = NULL;
+-    if (!reuse && q->logprobs == 0 && !q->pin) {
++    if (!reuse && q->logprobs == 0 && !q->pin && !q->hidden) {
+         reuse = q36_pes_restore(m, ids, np, &pes_logit);
+         if (reuse && getenv("COLI_PREFIX_LOG")) {
+             fprintf(stderr, "[PREFIX] resuming from the prompt-end snapshot: %d of %d prompt tokens\n", reuse, np);
+@@ -12002,6 +12058,7 @@ static int q36_serve_start(Model *m, ServeReq *q, int **ids_out, int *np_out, fl
+         if (got) { reuse = got; rewind = 0; g_pin_use_logit = 0; }
+     }
+     g_echo_k = q->logprobs; g_echo_id = q->id;
++    q36_hidden_begin(m, q->hidden);
+ #ifdef QWEN36_METAL_GRAPH
+     /* With the graph a chat turn also finds the state where the previous
+      * prompt's last turn opened (its last <|im_start|>): the template rewrites
+@@ -12030,6 +12087,9 @@ static int q36_serve_start(Model *m, ServeReq *q, int **ids_out, int *np_out, fl
+      * The pin path above is untouched -- a photograph carries the logits for the position
+      * that follows it, so it still resumes. */
+     if (g_echo_k > 0 && !g_pin_use_logit) reuse = 0;
++    /* SUBMIT hidden=: the mean reads every position, so it resumes nothing; the last
++     * position must be read, so a prompt the state already holds whole is read again. */
++    if (q->hidden == 2 || (q->hidden && reuse >= np)) { reuse = rewind = g_pin_use_logit = 0; pes_logit = NULL; }
+ #ifdef COLI_CUDA
+     int reused_tokens = !reuse && !g_pin_use_logit ? rewind : reuse;
+     q36cc_begin_request(request_chain, reused_tokens, np - reused_tokens, select_live_cache);
+@@ -12122,6 +12182,7 @@ static int q36_serve_start(Model *m, ServeReq *q, int **ids_out, int *np_out, fl
+         if (m->graph) qg_gguf_lock(m, m->graph, 0, 1);
+ #endif
+         g_echo_k = 0; g_echo_id = NULL;
++        q36_hidden_end(m, NULL);
+         if(getenv("COLI_PREFIX_LOG")){   /* what the next request finds (prompt_break.h's line) */
+             fprintf(stderr,"[PREFIX] %s while reading the prompt: %d of %d prompt tokens held\n",
+                     prefill_control == Q36_CONTROL_CANCEL ? "cancelled" : "stopped", m->kv_len, np);
+@@ -12148,6 +12209,7 @@ static int q36_serve_start(Model *m, ServeReq *q, int **ids_out, int *np_out, fl
+     clk->hits=m->hits; clk->miss=m->miss;
+     clk->t0=now_s();
+     clk->cached_tokens=reuse;
++    q36_hidden_end(m, q->id);         /* the HIDDEN frame, before the first token */
+     g_echo_k = 0; g_echo_id = NULL;   /* la lettura riguarda il prefill, non la decodifica */
+     g_q36_mtp.voc_reuse = reuse;
+     *ids_out=ids; *np_out=np; *lo_out=lo;
+@@ -13064,7 +13126,7 @@ static void serve_loop(Model *m){
+ #ifdef QWEN36_METAL_GRAPH
+     slot_metal = m->metal_graph;
+ #endif
+-    printf("CAPS vision=%d metal=%d%s\n",m->vis_ready?1:0,slot_metal,g_clef?" decide=1 decide_record=raw":"");
++    printf("CAPS vision=%d metal=%d hidden=%d%s\n",m->vis_ready?1:0,slot_metal,slot_metal?0:1,g_clef?" decide=1 decide_record=raw":"");
+     printf("STAT 0 0.00 0.0 %.2f\n",rss_gb());
+     fflush(stdout);
+     emap_emit(m);          /* dopo READY e STAT: il boot reader legge STAT dopo il sentinel */
+diff --git a/c/serve_codec.h b/c/serve_codec.h
+index 2735ca1..ee026b7 100644
+--- a/c/serve_codec.h
++++ b/c/serve_codec.h
+@@ -78,6 +78,7 @@ typedef struct {
+      * stesso namespace di decode_batch.h, non un secondo dialetto. */
+     int logprobs;
+     int pin;        /* SUBMIT pin=1, vedi decode_batch.h */
++    int hidden;     /* SUBMIT hidden=1|2, vedi decode_batch.h */
+     int has_seed;   /* SUBMIT seed=<n>, vedi decode_batch.h */
+     unsigned long long seed;
+     unsigned char *payload;
+@@ -447,6 +448,7 @@ static inline ColiServeReadResult coli_serve_read_command_alloc(
+             }
+             command->logprobs = tmp.logprobs;
+             command->pin = tmp.pin;
++            command->hidden = tmp.hidden;
+             command->has_seed = tmp.has_seed;
+             command->seed = tmp.seed;
+             token_ids = tmp.tok_ids;

@@ -23,6 +23,7 @@ from .memory import MemoryPlan
 
 REPO_URL = "https://github.com/JustVugg/colibri"
 IS_WINDOWS = sys.platform == "win32"
+PATCH_DIR = Path(__file__).with_name("patches")
 
 
 def ash_home() -> Path:
@@ -72,12 +73,57 @@ class Colibri:
     def installed(self) -> bool:
         return self.coli.is_file()
 
+    # ------------------------------------------------------------------
+    # Ash's engine patches (ashai/patches/*.patch), kept on top of upstream
+    # ------------------------------------------------------------------
+    def patches(self) -> List[Path]:
+        return sorted(PATCH_DIR.glob("*.patch")) if PATCH_DIR.is_dir() else []
+
+    def _git_apply(self, patch: Path, *flags: str) -> bool:
+        git = shutil.which("git")
+        if not git or not (self.root / ".git").exists():
+            return False
+        proc = subprocess.run([git, "-C", str(self.root), "apply", *flags, str(patch)],
+                              capture_output=True, text=True)
+        return proc.returncode == 0
+
+    def patch_state(self, patch: Path) -> str:
+        """applied | applicable | conflict"""
+        if self._git_apply(patch, "--reverse", "--check"):
+            return "applied"
+        if self._git_apply(patch, "--check"):
+            return "applicable"
+        return "conflict"
+
+    def apply_patches(self) -> Dict[str, str]:
+        """Apply Ash's patches that are not applied yet. A patch that no longer fits the
+        upstream sources is skipped with a warning: colibri still works, without it."""
+        result = {}
+        for patch in self.patches():
+            state = self.patch_state(patch)
+            if state == "applicable":
+                state = "applied" if self._git_apply(patch) else "conflict"
+                if state == "applied":
+                    self.out(f"Applied Ash's engine patch {patch.name}")
+            if state == "conflict":
+                self.out(f"warning: {patch.name} does not fit this colibri version; continuing without it "
+                         "(AshCode's hidden-state features stay off)")
+            result[patch.name] = state
+        return result
+
+    def revert_patches(self) -> None:
+        for patch in reversed(self.patches()):
+            if self.patch_state(patch) == "applied":
+                self._git_apply(patch, "--reverse")
+
     def ensure_checkout(self, update: bool = False) -> None:
         git = shutil.which("git")
         if self.installed():
             if update and git and (self.root / ".git").exists():
                 self.out(f"Updating colibri in {self.root} ...")
+                self.revert_patches()
                 subprocess.run([git, "-C", str(self.root), "pull", "--ff-only"], check=False)
+            self.apply_patches()
             return
         if not git:
             raise ColibriError("git is not installed. Install git (https://git-scm.com/downloads) "
@@ -87,6 +133,7 @@ class Colibri:
         proc = subprocess.run([git, "clone", "--depth", "1", REPO_URL, str(self.root)])
         if proc.returncode != 0 or not self.installed():
             raise ColibriError(f"git clone of {REPO_URL} failed")
+        self.apply_patches()
 
     # ------------------------------------------------------------------
     # running coli

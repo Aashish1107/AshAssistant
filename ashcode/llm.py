@@ -450,6 +450,20 @@ class ChatClient:
                 emit("tool", fn.get("name", ""))
             turn.finish_reason = choice.get("finish_reason")
 
+    def hidden_state(self, messages: List[Dict[str, Any]], pooling: str = "last",
+                     options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The model's pooled final hidden state for `messages` (colibri with Ash's
+        engine patch: x_colibri_hidden). {"pooling", "dim", "rows", "embedding"}."""
+        body: Dict[str, Any] = {"model": self.resolve_model(), "messages": messages, "stream": False,
+                                "max_tokens": 1, "x_colibri_hidden": pooling}
+        body.update({k: v for k, v in (options or {}).items() if v is not None})
+        with self._request("POST", "/chat/completions", body) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        hidden = data.get("hidden")
+        if not isinstance(hidden, dict) or not hidden.get("embedding"):
+            raise LLMError("the server returned no hidden state (colibri needs Ash's engine patch)")
+        return hidden
+
     def complete_text(self, messages: List[Dict[str, Any]], options: Optional[Dict[str, Any]] = None) -> str:
         """A whole answer as one string (used for summaries and shell translation)."""
         return self.chat(messages, tools=None, options=options).content

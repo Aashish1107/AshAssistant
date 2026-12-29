@@ -67,7 +67,8 @@ class FakeLLM:
                     self._json(200, {"id": "chatcmpl-1", "object": "chat.completion", "model": owner.model_id,
                                      "choices": [{"index": 0, "finish_reason": "stop",
                                                   "message": {"role": "assistant", "content": reply.get("content", "")}}],
-                                     "usage": {"prompt_tokens": 50, "completion_tokens": 10}})
+                                     "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+                                     **({"hidden": reply["hidden"]} if reply.get("hidden") else {})})
                     return
                 if reply.get("status"):
                     self._json(reply["status"], {"error": {"message": reply.get("error", "error"),
