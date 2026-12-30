@@ -35,9 +35,16 @@ class FilterStats:
         return dict(self.__dict__)
 
 
-def read_jsonl(paths: Iterable[Path]) -> Iterator[Dict[str, Any]]:
+SUBCALLS = ".subcalls.jsonl"
+
+
+def read_jsonl(paths: Iterable[Path], subcalls: bool = False) -> Iterator[Dict[str, Any]]:
+    """Trajectory records, or (subcalls=True) sub-call records, from files or folders."""
     for path in paths:
-        files = sorted(path.rglob("*.jsonl")) if path.is_dir() else [path]
+        if path.is_dir():
+            files = [f for f in sorted(path.rglob("*.jsonl")) if f.name.endswith(SUBCALLS) == subcalls]
+        else:
+            files = [path]
         for f in files:
             with open(f, "r", encoding="utf-8") as handle:
                 for line in handle:
@@ -121,6 +128,40 @@ def build_sft(paths: Iterable[Path], out_path: Path, max_chars: int = 100_000,
             for sample in samples_from(traj, max_chars, stats):
                 out.write(json.dumps(sample, ensure_ascii=False) + "\n")
                 stats.samples += 1
+    return stats
+
+
+def build_subcall_sft(paths: Iterable[Path], out_path: Path, max_chars: int = 60_000) -> FilterStats:
+    """Ash-mini's distillation set: the sub-calls Ash-Core answered in runs that passed
+    (local only: the teacher is Ash-Core itself). Truncated and empty answers are dropped."""
+    stats = FilterStats()
+    seen = set()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as out:
+        for rec in read_jsonl(paths, subcalls=True):
+            stats.trajectories += 1
+            if succeeded(rec) is not True:
+                stats.dropped_failed += 1
+                continue
+            answer = (rec.get("answer") or "").strip()
+            if not answer or rec.get("finish_reason") == "length":
+                stats.dropped_broken += 1
+                continue
+            prompt = rec.get("prompt") or ""
+            if len(prompt) + len(answer) > max_chars:
+                stats.dropped_long += 1
+                continue
+            key = hash((prompt, answer))
+            if key in seen:
+                continue
+            seen.add(key)
+            stats.kept += 1
+            sample = {"messages": [{"role": "system", "content": rec.get("system") or ""},
+                                   {"role": "user", "content": prompt},
+                                   {"role": "assistant", "content": answer}], "tools": [],
+                      "meta": {"source": rec.get("source", ""), "teacher": rec.get("model", "")}}
+            out.write(json.dumps(sample, ensure_ascii=False) + "\n")
+            stats.samples += 1
     return stats
 
 

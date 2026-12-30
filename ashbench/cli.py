@@ -1,8 +1,13 @@
-"""ashbench run | list | compare
+"""ashbench run | list | collect | compare
 
   python -m ashbench list
   python -m ashbench run [--tasks fix-bug,rename] [--repeat 2] [--label baseline] [-- ashcode args...]
+  python -m ashbench collect [--count 300] [--attempts 2] [--parallel 2] [-- ashcode args...]
   python -m ashbench compare RUN_A.json RUN_B.json
+
+`collect` runs generated tasks (ashbench/generator.py) and keeps every attempt,
+labelled by the task's own check, in ~/.ashcode/trajectories/: ashtrain's
+local-only training data. It resumes where it stopped.
 
 `run` builds each task in a fresh temporary folder, runs `ashcode -p --yolo
 --output-format json` there (so nothing outside the folder is touched), checks
@@ -19,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -34,7 +40,8 @@ def bench_dir() -> Path:
     return base / "bench"
 
 
-def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False) -> Dict[str, Any]:
+def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False,
+             env_extra: Optional[Dict[str, str]] = None, save_to: Optional[Path] = None) -> Dict[str, Any]:
     work = Path(tempfile.mkdtemp(prefix=f"ashbench-{task.id}-"))
     try:
         (work / ".git").mkdir()          # mark the project root for AshCode
@@ -44,6 +51,7 @@ def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False) -
                "--log-trajectory", str(traj), *ashcode_args, task.prompt]
         env = dict(os.environ)
         env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+        env.update(env_extra or {})
         started = time.monotonic()
         try:
             proc = subprocess.run(cmd, cwd=str(work), env=env, capture_output=True, text=True,
@@ -70,7 +78,7 @@ def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False) -
             passed, detail = False, f"check failed: {type(error).__name__}: {error}"
         if timed_out:
             passed, detail = False, f"timed out after {task.timeout}s"
-        save_trajectory(traj, task, passed, detail)
+        save_trajectory(traj, task, passed, detail, save_to)
         usage = dict(result.get("usage") or {})
         for key, value in (result.get("subcall_usage") or {}).items():
             usage[key] = usage.get(key, 0) + value
@@ -85,22 +93,31 @@ def run_task(task: task_mod.Task, ashcode_args: List[str], keep: bool = False) -
             shutil.rmtree(work, ignore_errors=True)
 
 
-def save_trajectory(path: Path, task: task_mod.Task, passed: bool, detail: str) -> None:
-    """Keep the run's conversation, labelled by the task's own check, for ashtrain."""
-    if not path.exists():
-        return
-    out = bench_dir().parent / "trajectories" / "ashbench.jsonl"
-    try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with open(out, "a", encoding="utf-8") as handle:
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    record = json.loads(line)
-                    record["source"] = f"ashbench:{task.id}"
-                    record["outcome"] = {"passed": bool(passed), "task": task.id, "detail": str(detail)[:200]}
-                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    except (OSError, ValueError):
-        pass
+_SAVE_LOCK = threading.Lock()
+
+
+def save_trajectory(path: Path, task: task_mod.Task, passed: bool, detail: str,
+                    out: Optional[Path] = None) -> None:
+    """Keep the run's conversation and its sub-calls, labelled by the task's own check,
+    for ashtrain (the sub-calls are Ash-mini's distillation data)."""
+    out = out or bench_dir().parent / "trajectories" / "ashbench.jsonl"
+    outcome = {"passed": bool(passed), "task": task.id, "kind": task.kind, "detail": str(detail)[:200]}
+    pairs = ((path, out), (path.with_name(path.stem + ".subcalls.jsonl"), out.with_name(out.stem + ".subcalls.jsonl")))
+    with _SAVE_LOCK:
+        for src, dest in pairs:
+            if not src.exists():
+                continue
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with open(dest, "a", encoding="utf-8") as handle:
+                    for line in src.read_text(encoding="utf-8").splitlines():
+                        if line.strip():
+                            record = json.loads(line)
+                            record["source"] = f"ashbench:{task.id}"
+                            record["outcome"] = outcome
+                            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except (OSError, ValueError):
+                pass
 
 
 def summarize(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -144,6 +161,86 @@ def cmd_run(a, ashcode_args: List[str]) -> int:
     return 0 if all(r["passed"] for r in rows) else 1
 
 
+def _slot_plan(ashcode_args: List[str], parallel: int) -> List[Dict[str, str]]:
+    """One environment per parallel worker: its own root KV slot, sub-calls on the
+    slots no root uses (or on Ash-mini when it is enabled)."""
+    if parallel <= 1:
+        return [{}]
+    from ashcode.config import load_config
+    from ashcode.llm import ChatClient
+    config = load_config()
+    base = config["base_url"]
+    if "--base-url" in ashcode_args:
+        base = ashcode_args[ashcode_args.index("--base-url") + 1]
+    info = ChatClient(base).server_info()
+    kv = int(info.get("kv_slots") or 1) if info.get("colibri") else 1
+    mini = bool((config.get("mini") or {}).get("enabled"))
+    usable = kv if mini else kv - 1
+    if usable < parallel:
+        print(f"note: the server has {kv} KV slot(s); running {max(1, usable)} at a time "
+              "(start it with more: ashai start --kv-slots N)")
+        parallel = max(1, usable)
+    roots = list(range(parallel))
+    spare = ",".join(str(i) for i in range(parallel, kv))
+    return [{"ASHCODE_ROOT_SLOT": str(r), "ASHCODE_SUBCALL_SLOTS": spare} for r in roots]
+
+
+def cmd_collect(a, ashcode_args: List[str]) -> int:
+    from concurrent.futures import ThreadPoolExecutor
+    from . import generator
+    families = [f for f in (a.families or "").split(",") if f] or None
+    tasks = generator.generate(a.count, a.seed, families)
+    folder = bench_dir().parent / "trajectories"
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / f"collect-{a.label}.jsonl"
+    progress_path = folder / f"collect-{a.label}.progress.json"
+    try:
+        progress = json.loads(progress_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        progress = {}
+    todo = [t for t in tasks if not progress.get(t.id, {}).get("passed")
+            and progress.get(t.id, {}).get("attempts", 0) < a.attempts]
+    envs = _slot_plan(ashcode_args, a.parallel)
+    print(f"collect: {len(tasks)} tasks, {len(tasks) - len(todo)} already done, {len(todo)} to go, "
+          f"up to {a.attempts} attempts each, {len(envs)} at a time -> {out}")
+    lock = threading.Lock()
+    started = time.monotonic()
+    done = [0]
+
+    def work(index_task):
+        index, task = index_task
+        env = envs[index % len(envs)]
+        state = progress.get(task.id, {"attempts": 0, "passed": False})
+        while state["attempts"] < a.attempts and not state["passed"]:
+            row = run_task(task, ashcode_args, env_extra=env, save_to=out)
+            state["attempts"] += 1
+            state["passed"] = row["passed"]
+            state["seconds"] = state.get("seconds", 0) + row["seconds"]
+        with lock:
+            progress[task.id] = state
+            done[0] += 1
+            progress_path.write_text(json.dumps(progress, indent=1), encoding="utf-8")
+            rate = done[0] / max(1e-9, time.monotonic() - started) * 3600
+            print(f"  [{done[0]}/{len(todo)}] {task.id}: {'pass' if state['passed'] else 'fail'} "
+                  f"after {state['attempts']} attempt(s) · {rate:.0f} tasks/hour", flush=True)
+
+    try:
+        with ThreadPoolExecutor(max_workers=len(envs)) as pool:
+            list(pool.map(work, list(enumerate(todo))))
+    except KeyboardInterrupt:
+        print("\nstopped; run the same command again to resume")
+    by_family: Dict[str, List[int]] = {}
+    for tid, st in progress.items():
+        fam = tid.split("-")[0]
+        by_family.setdefault(fam, [0, 0])
+        by_family[fam][0] += int(bool(st.get("passed")))
+        by_family[fam][1] += 1
+    print("\npass rate by family: " + ", ".join(f"{f} {p}/{n}" for f, (p, n) in sorted(by_family.items())))
+    passed = sum(p for p, _ in by_family.values())
+    print(f"{passed} passing trajectories so far. Next: ashtrain data {out} --out sft.jsonl")
+    return 0
+
+
 def cmd_compare(a) -> int:
     runs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in (a.a, a.b)]
     sa, sb = runs[0]["summary"], runs[1]["summary"]
@@ -168,6 +265,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     pr.add_argument("--repeat", type=int, default=1)
     pr.add_argument("--label", default="run", help="a name for this run's report")
     pr.add_argument("--keep", action="store_true", help="keep each task's folder for inspection")
+    pco = sub.add_parser("collect", help="run generated tasks and keep labelled trajectories for training")
+    pco.add_argument("--count", type=int, default=300, help="generated tasks (default 300)")
+    pco.add_argument("--seed", type=int, default=0)
+    pco.add_argument("--families", help="comma-separated (default all): " + ",".join(
+        ["bugfix", "feature", "rename", "config", "logs", "lookup", "aggregate"]))
+    pco.add_argument("--attempts", type=int, default=2, help="tries per task until one passes")
+    pco.add_argument("--parallel", type=int, default=1, help="tasks at once (each on its own KV slot)")
+    pco.add_argument("--label", default="local", help="names the output file, so a collection can resume")
     pc = sub.add_parser("compare", help="two reports side by side")
     pc.add_argument("a")
     pc.add_argument("b")
@@ -178,6 +283,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     if a.cmd == "run":
         return cmd_run(a, extra)
+    if a.cmd == "collect":
+        return cmd_collect(a, extra)
     if a.cmd == "compare":
         return cmd_compare(a)
     ap.print_help()

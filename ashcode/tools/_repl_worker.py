@@ -84,7 +84,17 @@ def _call(prompt, max_tokens=None, system=None, slot=None):
         STATS["completion_tokens"] += int(usage.get("completion_tokens") or 0)
     choice = (data.get("choices") or [{}])[0]
     text = (choice.get("message") or {}).get("content") or ""
-    return _THINK.sub("", text).strip()
+    answer = _THINK.sub("", text).strip()
+    if CONFIG.get("log_path"):
+        # Ash-mini learns from these (local distillation): the prompt and the answer.
+        try:
+            with _lock, open(CONFIG["log_path"], "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"system": messages[0]["content"], "prompt": prompt, "answer": answer,
+                                         "model": CONFIG.get("model", ""),
+                                         "finish_reason": choice.get("finish_reason")}, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+    return answer
 
 
 def llm_query(prompt, max_tokens=None, system=None):

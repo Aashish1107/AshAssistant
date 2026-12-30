@@ -51,7 +51,12 @@ DEFAULTS: Dict[str, Any] = {
         "subcall_thinking": False,
         "print_limit": 8000,        # characters of printed output the model sees
         "chunk_chars": 40000,
+        "root_slot": 0,             # this conversation's KV slot on colibri
+        "subcall_slots": "",        # "" = every other slot
     },
+    # Ash-mini: a small model (Qwen3-4B, fine-tuned by ashtrain) that answers the
+    # python tool's sub-calls on its own colibri server, so Ash-Core's slots stay free.
+    "mini": {"enabled": False, "base_url": "http://127.0.0.1:8001/v1", "model": ""},
     # Training data for ashtrain (Tier B): each request's conversation, saved locally
     # as JSONL. Off unless you turn it on; /rate good|bad labels the last one.
     "trajectories": {"enabled": False, "dir": ""},

@@ -2,6 +2,7 @@
 
   python -m ashtrain check                       what this PC can train
   python -m ashtrain data --out sft.jsonl        trajectories -> SFT samples (RLM-style filter)
+  python -m ashtrain data --subcalls --out mini.jsonl   Ash-Core's sub-call answers -> Ash-mini's set
   python -m ashtrain sft --model Qwen/Qwen3-4B --data sft.jsonl --out runs/sft --load-4bit
   python -m ashtrain mhc-compare ...same args... plain vs mHC retrofit, held-out loss
   python -m ashtrain head --out head.json        decision head on Ash-Core's hidden states
@@ -57,8 +58,14 @@ def cmd_check(a) -> int:
 
 
 def cmd_data(a) -> int:
-    from .data import build_sft
+    from .data import build_sft, build_subcall_sft
     inputs = [Path(p) for p in (a.inputs or [str(_home() / "trajectories")])]
+    if a.subcalls:
+        stats = build_subcall_sft(inputs, Path(a.out))
+        print(json.dumps(stats.as_dict(), indent=2))
+        if not stats.samples:
+            print("No sub-call samples yet: run `ashbench collect` (logs-, aggregate- tasks use the python tool).")
+        return 0 if stats.samples else 1
     stats = build_sft(inputs, Path(a.out), max_chars=a.max_chars, include_unjudged=a.include_unjudged)
     print(json.dumps(stats.as_dict(), indent=2))
     if not stats.samples:
@@ -167,6 +174,8 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--out", required=True)
     pd.add_argument("--max-chars", type=int, default=100_000, help="drop longer turns (the paper's 100K-char cut)")
     pd.add_argument("--include-unjudged", action="store_true", help="also keep trajectories nobody rated")
+    pd.add_argument("--subcalls", action="store_true",
+                    help="build Ash-mini's set instead: sub-calls Ash-Core answered in passing runs")
     for name in ("sft", "mhc-compare"):
         ps = sub.add_parser(name, help="LoRA/QLoRA fine-tune" if name == "sft" else "plain vs mHC retrofit")
         ps.add_argument("--model", required=True, help="Hugging Face model id or folder")

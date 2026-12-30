@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .config import Config
@@ -81,6 +82,8 @@ class Agent:
         self.rlm = dict(config.get("rlm") or {})
         self.root_slot: Optional[int] = None
         self._rlm_ready = False
+        self.subcall_log: Optional[str] = None     # sub-call prompt -> answer pairs (Ash-mini's data)
+        self.subcalls_on = ""
         self.rebuild_system_prompt()
 
     # ------------------------------------------------------------------
@@ -105,14 +108,23 @@ class Agent:
         slots: List[int] = []
         kv = int(info.get("kv_slots") or 1) if info.get("colibri") else 1
         if info.get("colibri") and kv > 1:
-            self.root_slot = 0
-            slots = list(range(1, kv))
+            # ashbench collect runs several AshCodes at once: each gets its own root slot
+            # (ASHCODE_ROOT_SLOT) and the sub-call slots no root uses (ASHCODE_SUBCALL_SLOTS).
+            root = os.environ.get("ASHCODE_ROOT_SLOT", self.rlm.get("root_slot", 0))
+            self.root_slot = min(kv - 1, max(0, int(root)))
+            given = os.environ.get("ASHCODE_SUBCALL_SLOTS") or self.rlm.get("subcall_slots") or ""
+            if isinstance(given, str):
+                given = [int(x) for x in given.split(",") if x.strip().isdigit()]
+            slots = [s for s in given if 0 <= s < kv and s != self.root_slot] or \
+                [s for s in range(kv) if s != self.root_slot]
+        target = self.subcall_target(info, slots)
         self.ctx.rlm_max_iterations = int(self.rlm.get("max_iterations", 20))
         self.ctx.rlm_print_limit = int(self.rlm.get("print_limit", 8000))
         if self.ctx.repl is None:
             self.ctx.repl = PythonREPL(self.ctx.cwd, {
-                "base_url": self.client.base_url, "api_key": self.client.api_key,
-                "model": self.client.model, "colibri": bool(info.get("colibri")), "slots": slots,
+                "base_url": target["base_url"], "api_key": self.client.api_key,
+                "model": target["model"], "colibri": target["colibri"], "slots": target["slots"],
+                "log_path": self.subcall_log or "",
                 "max_subcalls": int(self.rlm.get("max_subcalls", 64)),
                 "subcall_max_tokens": int(self.rlm.get("subcall_max_tokens", 1024)),
                 "subcall_timeout": float(self.rlm.get("subcall_timeout", 600)),
@@ -121,6 +133,27 @@ class Agent:
                 "temperature": self.config.get("temperature"),
             })
         self._rlm_ready = True
+
+    def subcall_target(self, info: Dict[str, Any], slots: List[int]) -> Dict[str, Any]:
+        """Where llm_query/llm_batch go: Ash-mini when it runs (the user's choice: the
+        small fine-tuned model answers the sub-calls), else Ash-Core's other KV slots."""
+        mini = self.config.get("mini") or {}
+        if mini.get("enabled") and mini.get("base_url"):
+            from .llm import ChatClient
+            client = ChatClient(mini["base_url"], self.client.api_key, mini.get("model", ""), timeout=30)
+            if client.reachable(timeout=3):
+                try:
+                    model = client.resolve_model()
+                    minfo = client.server_info()
+                    kv = int(minfo.get("kv_slots") or 1) if minfo.get("colibri") else 1
+                    self.subcalls_on = f"Ash-mini ({model})"
+                    return {"base_url": client.base_url, "model": model, "colibri": bool(minfo.get("colibri")),
+                            "slots": list(range(kv)) if kv > 1 else []}
+                except Exception:
+                    pass
+        self.subcalls_on = "Ash-Core"
+        return {"base_url": self.client.base_url, "model": self.client.model,
+                "colibri": bool(info.get("colibri")), "slots": slots}
 
     def close(self) -> None:
         if self.ctx.repl is not None:

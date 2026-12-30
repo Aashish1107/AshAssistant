@@ -206,6 +206,9 @@ class App:
             return False
         self.agent = Agent(self.config, self.client, self.registry, self.permissions, self.ui, self.ctx)
         self.agent.on_save = self.save
+        traj = self.trajectory_path()
+        if traj is not None:
+            self.agent.subcall_log = str(traj.with_name(traj.stem + ".subcalls.jsonl"))
         import atexit
         atexit.register(self.agent.close)
         return True
@@ -438,7 +441,9 @@ class App:
         if sc["prompt_tokens"] or sc["completion_tokens"]:
             self.ui.out(f"  sub-calls:   {sc['prompt_tokens']:,} read, {sc['completion_tokens']:,} written (python tool)")
         if self.agent.root_slot is not None:
-            self.ui.out(f"  KV slots:    this conversation on slot {self.agent.root_slot}; sub-calls on the others")
+            self.ui.out(f"  KV slots:    this conversation on slot {self.agent.root_slot}")
+        if self.agent.subcalls_on:
+            self.ui.out(f"  sub-calls:   answered by {self.agent.subcalls_on}")
         self.ui.out(f"  tool calls:  {self.agent.tool_mode}   permissions: {self.permissions.mode}   shell: {kind}")
         self.ui.out(f"  cwd:         {self.ctx.cwd}")
         self.ui.out(f"  session:     {self.session.id}")

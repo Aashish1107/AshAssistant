@@ -4,13 +4,14 @@ request, and checks the result itself (tests, file contents or the answer)."""
 from __future__ import annotations
 
 import json
+import os
 import random
 import subprocess
 import sys
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 Check = Callable[[Path, str], Tuple[bool, str]]
 
@@ -24,6 +25,9 @@ class Task:
     check: Check
     timeout: int = 900
     notes: str = ""
+    # A reference solution (applies the fix, returns the expected answer). Used to
+    # prove every generated task can be solved and that its check tells right from wrong.
+    solve: Optional[Callable[[Path], str]] = None
 
 
 def _write(root: Path, files: Dict[str, str]) -> None:
@@ -34,8 +38,14 @@ def _write(root: Path, files: Dict[str, str]) -> None:
 
 
 def _unittest(root: Path) -> Tuple[bool, str]:
-    proc = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", ".", "-p", "test_*.py"],
-                          cwd=str(root), capture_output=True, text=True, timeout=120)
+    # Stale bytecode can survive a same-size edit made within the same second as an
+    # earlier test run (the .pyc check is mtime + size): drop it and write none.
+    import shutil
+    for cache in root.rglob("__pycache__"):
+        shutil.rmtree(cache, ignore_errors=True)
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    proc = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", ".", "-p", "test_*.py"],
+                          cwd=str(root), capture_output=True, text=True, timeout=120, env=env)
     tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
     return proc.returncode == 0, " | ".join(tail)
 
