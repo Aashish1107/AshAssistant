@@ -174,8 +174,7 @@ def _slot_plan(ashcode_args: List[str], parallel: int) -> List[Dict[str, str]]:
         base = ashcode_args[ashcode_args.index("--base-url") + 1]
     info = ChatClient(base).server_info()
     kv = int(info.get("kv_slots") or 1) if info.get("colibri") else 1
-    mini = bool((config.get("mini") or {}).get("enabled"))
-    usable = kv if mini else kv - 1
+    usable = kv - 1          # collect sends sub-calls to Ash-Core, so one slot stays free for them
     if usable < parallel:
         print(f"note: the server has {kv} KV slot(s); running {max(1, usable)} at a time "
               "(start it with more: ashai start --kv-slots N)")
@@ -201,6 +200,9 @@ def cmd_collect(a, ashcode_args: List[str]) -> int:
     todo = [t for t in tasks if not progress.get(t.id, {}).get("passed")
             and progress.get(t.id, {}).get("attempts", 0) < a.attempts]
     envs = _slot_plan(ashcode_args, a.parallel)
+    for env in envs:
+        # The teacher answers the sub-calls: Ash-mini is trained on Ash-Core's answers.
+        env["ASHCODE_SUBCALLS"] = "core"
     print(f"collect: {len(tasks)} tasks, {len(tasks) - len(todo)} already done, {len(todo)} to go, "
           f"up to {a.attempts} attempts each, {len(envs)} at a time -> {out}")
     lock = threading.Lock()

@@ -138,7 +138,9 @@ class Agent:
         """Where llm_query/llm_batch go: Ash-mini when it runs (the user's choice: the
         small fine-tuned model answers the sub-calls), else Ash-Core's other KV slots."""
         mini = self.config.get("mini") or {}
-        if mini.get("enabled") and mini.get("base_url"):
+        # ASHCODE_SUBCALLS=core: Ash-Core answers (ashbench collect, so Ash-mini learns from
+        # the teacher's answers and not from its own).
+        if os.environ.get("ASHCODE_SUBCALLS", "").lower() != "core" and mini.get("enabled") and mini.get("base_url"):
             from .llm import ChatClient
             client = ChatClient(mini["base_url"], self.client.api_key, mini.get("model", ""), timeout=30)
             if client.reachable(timeout=3):

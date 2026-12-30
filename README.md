@@ -100,7 +100,15 @@ ashbench run --label no-repl -- --tool-mode native # pass AshCode options after 
 ashbench compare ~/.ashcode/bench/<a>.json ~/.ashcode/bench/<b>.json
 ```
 
-On your PC (64 GB RAM, 8 GB NVIDIA), training stays local and fits the 8 GB card. Ash-Core (the 35B MoE) is used as it is; what gets trained is **Ash-mini**, the small model that answers the python tool's sub-calls:
+On your PC (64 GB RAM, 8 GB NVIDIA), training stays local and fits the 8 GB card. Ash-Core (the 35B MoE) is used as it is; what gets trained is **Ash-mini**, the small model that answers the python tool's sub-calls. One command runs the whole loop and resumes where it stopped:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cu128
+pip install -e ".[train]"
+ashtrain pipeline          # preflight, baseline, collect, data, train Ash-mini, deploy, re-bench
+```
+
+The same steps by hand:
 
 ```bash
 # 1. Ash-mini, untrained at first: Qwen3-4B on a second colibri server (3 GB of the card)

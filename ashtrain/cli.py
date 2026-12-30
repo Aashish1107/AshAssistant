@@ -1,5 +1,6 @@
 """ashtrain: fine-tune Ash on AshCode's own work (Tier B).
 
+  python -m ashtrain pipeline                    everything below, in order, resumable
   python -m ashtrain check                       what this PC can train
   python -m ashtrain data --out sft.jsonl        trajectories -> SFT samples (RLM-style filter)
   python -m ashtrain data --subcalls --out mini.jsonl   Ash-Core's sub-call answers -> Ash-mini's set
@@ -172,11 +173,29 @@ def cmd_export(a) -> int:
     return 0
 
 
+def cmd_pipeline(a) -> int:
+    from .pipeline import Pipeline
+    return Pipeline(a).run()
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="ashtrain", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("check", help="what this PC can train")
+    pp = sub.add_parser("pipeline", help="the whole loop: baseline, collect, data, train Ash-mini, deploy, re-bench")
+    pp.add_argument("--base", default="Qwen/Qwen3-4B", help="Ash-mini's base model (default Qwen/Qwen3-4B)")
+    pp.add_argument("--count", type=int, default=300, help="generated tasks to collect")
+    pp.add_argument("--attempts", type=int, default=2)
+    pp.add_argument("--parallel", type=int, default=2)
+    pp.add_argument("--label", default="local", help="the collection's name (resumable)")
+    pp.add_argument("--min-samples", type=int, default=100, help="sub-call samples needed before training")
+    pp.add_argument("--steps", type=int, help="SFT steps (default: sized to the data, at most 300)")
+    pp.add_argument("--max-len", type=int, default=4096)
+    pp.add_argument("--quant", default="Q4_K_M")
+    pp.add_argument("--from", dest="from_step", choices=("preflight", "baseline", "collect", "data", "sft",
+                                                          "export", "after"), help="rerun from this step")
+    pp.add_argument("--yes", "-y", action="store_true", help="do not ask before downloads")
     pd = sub.add_parser("data", help="trajectories -> SFT samples")
     pd.add_argument("inputs", nargs="*", help="trajectory files or folders (default ~/.ashcode/trajectories)")
     pd.add_argument("--out", required=True)
@@ -229,8 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     ap = build_parser()
     a = ap.parse_args(argv)
-    handlers = {"check": cmd_check, "data": cmd_data, "sft": cmd_sft, "mhc-compare": cmd_mhc_compare,
-                "export": cmd_export, "head": cmd_head, "think": cmd_think}
+    handlers = {"check": cmd_check, "pipeline": cmd_pipeline, "data": cmd_data, "sft": cmd_sft,
+                "mhc-compare": cmd_mhc_compare, "export": cmd_export, "head": cmd_head, "think": cmd_think}
     if not a.cmd:
         ap.print_help()
         return 0
