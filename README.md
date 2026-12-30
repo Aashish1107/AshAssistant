@@ -86,7 +86,8 @@ Five papers were read in full; what each gives Ash, and what was decided, is in 
 | **Bounded memory** | SAR | The `lean` memory profile keeps a fixed number of expert slots per layer plus prefetch, so RAM use never grows. |
 | **Ash-Sense** | VL-JEPA (2512.10942) | A 0.6B embedding model (llama.cpp, on the CPU, so the GPU stays with Ash). `search_code` ranks code by meaning plus keywords; `/watch <cmd>` wakes AshCode only when a command's output changes meaning or shows an error. Without the embedder, search falls back to keywords. |
 | **Hidden states** | VL-JEPA | Ash's patch to colibri (`ashai/patches/`, applied by AshAI) adds `x_colibri_hidden`: the model's pooled hidden state for a prompt, which the decision head uses. |
-| **Fine-tuning** | RLM recipe | `ashtrain data` + `ashtrain sft`: QLoRA on AshCode's own successful sessions. |
+| **Ash-mini** | RLM | A small model (Qwen3-4B) that answers the python tool's sub-calls on its own colibri server (`ashai mini`), fine-tuned on the main model's sub-call answers from passing runs (local distillation). |
+| **Fine-tuning** | RLM recipe | `ashbench collect` keeps Ash's passing runs on generated tasks; `ashtrain data` + `sft` + `export` train Ash-mini and deploy it. |
 | **mHC retrofit** (experiment) | mHC (2512.24880) | `ashtrain mhc-compare`: the same fine-tune with and without Manifold-Constrained Hyper-Connections; colibri gets engine support only if mHC wins. |
 | **Ash-Think** (experiment) | RecursiveMAS (2604.25917) | `ashtrain think`: a RecursiveLink that lets a small model think in latent steps before answering. |
 | **Decision head** | VL-JEPA | `ashtrain head`: picks "which tool next / done?" from Ash's hidden state with one dot product instead of generating text. |
@@ -99,18 +100,34 @@ ashbench run --label no-repl -- --tool-mode native # pass AshCode options after 
 ashbench compare ~/.ashcode/bench/<a>.json ~/.ashcode/bench/<b>.json
 ```
 
-On your PC (64 GB RAM, 8 GB NVIDIA):
+On your PC (64 GB RAM, 8 GB NVIDIA), training stays local and fits the 8 GB card. Ash-Core (the 35B MoE) is used as it is; what gets trained is **Ash-mini**, the small model that answers the python tool's sub-calls:
 
 ```bash
+# 1. Ash-mini, untrained at first: Qwen3-4B on a second colibri server (3 GB of the card)
+ashai mini install
+
+# 2. Collect training data: Ash runs generated tasks; passing runs are kept (resumable, leave it overnight)
+ashbench collect --count 300 --attempts 2 --parallel 2
+
+# 3. Train Ash-mini on Ash-Core's sub-call answers from passing runs, then swap it in
 pip install torch --index-url https://download.pytorch.org/whl/cu128
 pip install -e ".[train]"
-ashtrain check                                     # what this GPU can train
-ashtrain data --out sft.jsonl                      # successful sessions -> samples (RLM-style filter)
-ashtrain sft --model Qwen/Qwen3-4B --data sft.jsonl --out runs/sft --load-4bit
+ashtrain check
+ashtrain data --subcalls --out mini.jsonl
+ashtrain sft --model Qwen/Qwen3-4B --data mini.jsonl --out runs/mini --load-4bit
+ashtrain export --base Qwen/Qwen3-4B --adapter runs/mini/adapter --out runs/mini --deploy
+ashai mini stop && ashai mini start
+
+# 4. Did it help? Compare benchmark runs before and after
+ashbench run --label after-mini
+
+# Experiments on the same card
+ashtrain data --out sft.jsonl                                   # whole trajectories (RLM-style filter)
 ashtrain mhc-compare --model Qwen/Qwen3-4B --data sft.jsonl --out runs/mhc --load-4bit
+ashtrain head --out head.json                                   # decision head on Ash-Core's hidden states
 ```
 
-Training data comes from ashbench runs, which are labelled by each task's check, and, if you turn on `"trajectories": {"enabled": true}`, from your own sessions rated with `/rate good|bad`. Everything stays on your PC. Fine-tuning Ash-Core itself (the 35B MoE) needs a rented 24–80 GB GPU; 8 GB fits QLoRA of dense models up to about 8B.
+Training data comes from `ashbench collect`, which labels each run by its task's check, and, if you turn on `"trajectories": {"enabled": true}`, from your own sessions rated with `/rate good|bad`. Everything stays on your PC.
 
 ## Using AshCode
 

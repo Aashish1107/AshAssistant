@@ -16,6 +16,14 @@
 | – | SSD-tiered KV (SAR) | Skip | At 64 GB the KV cache of Qwen3.6 at 128k is a few GB; no gain on your PC |
 | – | mHC | Retrofit experiment | `ashtrain mhc-compare` first; colibri support only if mHC wins |
 
+Training decisions (30 Dec 2026):
+
+| Question | Your answer | Effect |
+|---|---|---|
+| What Ash-mini is for | Sub-call model | A small fine-tuned model (Qwen3-4B) answers the python tool's `llm_query`/`llm_batch` on its own colibri server, as GPT-5-mini did for GPT-5 in the RLM paper |
+| Training data | Local only | `ashbench collect` runs generated tasks and keeps Ash's own passing runs. Ash-mini learns from Ash-Core's sub-call answers in those runs (Ash-Core is the local teacher) |
+| Rented GPU | No | Ash-Core (Qwen3.6-35B-A3B) is not fine-tuned. Training covers what fits the 8 GB card: Ash-mini, the decision head, and the mHC and Ash-Think experiments |
+
 ## What is built
 
 | Component | Paper | Where | Verified |
@@ -30,6 +38,12 @@
 | QLoRA SFT, `mhc-compare` | RLM recipe, mHC | `ashtrain/sft.py`, `ashtrain/mhc.py` | tiny Qwen3: retrofit within ~1e-5 of base at init, H_res learns, both runs complete |
 | Ash-Think RecursiveLink (inner + outer stages) | RecursiveMAS | `ashtrain/latent.py` | tiny Qwen3: loss falls, model stays frozen |
 | Decision head (bidirectional InfoNCE) with pure-Python inference | VL-JEPA | `ashtrain/head.py` | synthetic data: >90% held-out accuracy |
+
+| Task generator: 7 families of seeded, self-checking tasks with reference solutions | RLM data recipe | `ashbench/generator.py` | 336 tasks over 2 seeds fail unsolved and pass solved |
+| `ashbench collect`: up to N attempts per task, every attempt labelled, resumable, parallel on separate root KV slots | RLM (rejection sampling) | `ashbench/cli.py` | fake-server run: labels, resume, sub-call log |
+| Sub-call logging and `ashtrain data --subcalls` (Ash-mini's distillation set) | RLM | `ashcode/tools/_repl_worker.py`, `ashtrain/data.py` | end to end |
+| Ash-mini: `ashai mini install/use/start/stop`, VRAM split (3 GB Ash-mini, the rest Ash-Core) | RLM | `ashai/mini.py` | a tiny Ash-mini served by colibri's qwen36 engine answered AshCode's `llm_batch`; the root model got none |
+| `ashtrain export`: LoRA merge, llama.cpp GGUF conversion, Q4_K_M, deploy | — | `ashtrain/export.py` | tiny Qwen3: sft → export → coli import → serve → answers |
 
 Not yet measured: anything on your real model and PC. Run `ashbench` first, then
 turn techniques on or off one at a time and compare runs.
