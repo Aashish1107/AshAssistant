@@ -67,7 +67,8 @@ class MemoryPlan:
 def build_plan(profile: str = "balanced", hw: Optional[Hardware] = None, *,
                ram_gb: Optional[int] = None, cap: Optional[int] = None,
                pin_gb: Optional[float] = None, prefetch: bool = False,
-               direct: bool = False, kv_slots: Optional[int] = None) -> MemoryPlan:
+               direct: bool = False, kv_slots: Optional[int] = None,
+               vram_gb: Optional[float] = None) -> MemoryPlan:
     profile = profile if profile in PROFILE_TEXT else "balanced"
     plan = MemoryPlan(profile=profile)
     plan.env["PIPE"] = "1"
@@ -99,6 +100,10 @@ def build_plan(profile: str = "balanced", hw: Optional[Hardware] = None, *,
         # decoded together so each expert read serves every slot (docs/api.md, KV contexts).
         plan.args += ["--kv-slots", str(min(16, int(kv_slots)))]
         plan.notes.append(f"{min(16, int(kv_slots))} KV slots: parallel sub-calls share each expert read")
+    if vram_gb is not None:
+        # the card is shared with Ash-mini: Ash-Core plans its tier inside this budget
+        plan.args += ["--vram", f"{float(vram_gb):g}"]
+        plan.notes.append(f"{float(vram_gb):g} GB of VRAM (the rest is Ash-mini's)")
     if prefetch:
         plan.env["PILOT"] = "1"
     if direct:

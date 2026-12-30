@@ -147,3 +147,58 @@ class AgentRLMTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AshMiniRoutingTests(unittest.TestCase):
+    def test_subcalls_go_to_ash_mini_when_it_runs(self):
+        from ashai.memory import build_plan
+        from ashai.mini import core_vram_budget
+        self.assertEqual(core_vram_budget(8.0, {"enabled": True, "vram_gb": 3}), 4.5)
+        self.assertIsNone(core_vram_budget(8.0, {"enabled": False}))
+        self.assertIn("--vram", build_plan("balanced", vram_gb=4.5).args)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            os.environ["ASHCODE_HOME"] = str(root / ".home")
+            replies = [{"tool_calls": [{"name": "python", "arguments": {"code": "print(llm_batch(['a', 'b']))"}}]},
+                       {"content": "ok"}]
+            with FakeLLM(replies, health={"status": "ok", "arch": "qwen36", "kv_slots": 2}) as core, \
+                    FakeLLM([], model_id="ash-mini", health={"status": "ok", "arch": "qwen36", "kv_slots": 4}) as mini:
+                mini.subcall = lambda body: {"content": "from mini"}
+                core.subcall = lambda body: {"content": "from core"}
+                config = load_config({"base_url": core.base_url, "permission_mode": "yolo",
+                                      "mini": {"enabled": True, "base_url": mini.base_url}}, cwd=root)
+                client = ChatClient(core.base_url, "local", "")
+                client.resolve_model()
+                agent = Agent(config, client, ToolRegistry(default_tools(python=True)),
+                              Permissions("yolo", [], []), QuietUI(), ToolContext(cwd=root, project_root=root))
+                try:
+                    agent.run("go")
+                finally:
+                    agent.close()
+                self.assertEqual(agent.subcalls_on, "Ash-mini (ash-mini)")
+                self.assertEqual(sum(1 for r in mini.requests if r.get("stream") is False), 2)
+                self.assertFalse(any(r.get("stream") is False for r in core.requests))
+                slots = sorted(r.get("cache_slot") for r in mini.requests if r.get("stream") is False)
+                self.assertEqual(slots, [0, 1])               # Ash-mini's own slots
+
+    def test_root_slot_from_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            os.environ["ASHCODE_HOME"] = str(root / ".home")
+            os.environ["ASHCODE_ROOT_SLOT"] = "2"
+            os.environ["ASHCODE_SUBCALL_SLOTS"] = "3"
+            try:
+                with FakeLLM([{"content": "ok"}], health={"status": "ok", "arch": "qwen36", "kv_slots": 4}) as core:
+                    config = load_config({"base_url": core.base_url}, cwd=root)
+                    client = ChatClient(core.base_url, "local", "")
+                    client.resolve_model()
+                    agent = Agent(config, client, ToolRegistry(default_tools(python=True)),
+                                  Permissions("yolo", [], []), QuietUI(), ToolContext(cwd=root, project_root=root))
+                    agent.run("hi")
+                    agent.close()
+                    self.assertEqual(core.requests[-1]["cache_slot"], 2)
+                    self.assertEqual(agent.ctx.repl.config["slots"], [3])
+            finally:
+                os.environ.pop("ASHCODE_ROOT_SLOT", None)
+                os.environ.pop("ASHCODE_SUBCALL_SLOTS", None)

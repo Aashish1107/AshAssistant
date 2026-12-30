@@ -14,6 +14,7 @@ import json
 import shutil
 import sys
 import time
+from pathlib import Path
 from typing import List, Optional
 
 from . import catalog
@@ -195,8 +196,10 @@ def cmd_start(a) -> int:
     profile = a.memory or local.get("memory_profile", "balanced")
     hw = detect(local.get("models_dir") or None)
     slots = a.kv_slots if a.kv_slots is not None else int(local.get("kv_slots", 4) or 1)
+    from .mini import core_vram_budget
+    vram = a.vram if a.vram is not None else core_vram_budget(hw.best_vram_gb, settings.get("mini") or {})
     plan = build_plan(profile, hw, ram_gb=a.ram, cap=a.cap, pin_gb=a.pin_gb,
-                      prefetch=a.prefetch, direct=a.direct, kv_slots=slots)
+                      prefetch=a.prefetch, direct=a.direct, kv_slots=slots, vram_gb=vram)
     print(f"Starting colibri · {plan.describe()}")
     print(f"  {PROFILE_TEXT[plan.profile]}")
     if a.save:
@@ -328,6 +331,46 @@ def cmd_sense(a) -> int:
         return 1
 
 
+def cmd_mini(a) -> int:
+    from .mini import DEFAULT_QUANT, DEFAULT_REPO, Mini
+    settings = _settings()
+    mini_settings = dict(settings.get("mini") or {})
+    mgr = Colibri.from_settings(_local_ai(settings))
+    mini = Mini(mini_settings, mgr)
+    try:
+        if a.action in ("install", "use"):
+            if not mgr.installed():
+                print("colibri is not installed yet: run `ashai install` first")
+                return 1
+            gguf = Path(a.gguf) if a.action == "use" else mini.download_base(a.repo or DEFAULT_REPO,
+                                                                            a.quant or DEFAULT_QUANT)
+            folder = mini.use(gguf)
+            _save_ashcode("mini", {"enabled": True, "model_dir": str(folder), "base_url": mini.base_url})
+            print(f"✓ Ash-mini is {gguf.name} ({folder}); AshCode's sub-calls go to it from now on.")
+            if mini.running():
+                print("  restart it to load the new model: ashai mini stop && ashai mini start")
+            return 0
+        if a.action == "start":
+            ok = mini.start()
+            print(f"✓ Ash-mini ready at {mini.base_url}" if ok else
+                  f"Ash-mini did not start; see {ash_home() / 'logs' / 'mini-serve.log'}")
+            return 0 if ok else 1
+        if a.action == "stop":
+            return mini.stop()
+        if a.action == "off":
+            _save_ashcode("mini", {"enabled": False})
+            print("Ash-mini is off: sub-calls go back to Ash-Core's spare KV slots.")
+            return 0
+        print(f"enabled: {bool(mini_settings.get('enabled'))}")
+        print(f"model:   {mini.model_dir() or 'not installed (ashai mini install)'}")
+        print(f"api:     {mini.base_url} -> {'running' if mini.running() else 'not running'}")
+        print(f"VRAM:    {mini_settings.get('vram_gb', 3)} GB of the card for Ash-mini, the rest for Ash-Core")
+        return 0
+    except (ColibriError, OSError, ValueError) as error:
+        print(f"error: {error}")
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="ashai", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -364,6 +407,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--direct", action="store_true", help="O_DIRECT expert reads (DIRECT=1); measure on your disk")
     ps.add_argument("--ctx", type=int, help="context length in tokens")
     ps.add_argument("--kv-slots", type=int, help="conversations decoded together (default 4; 1 = off)")
+    ps.add_argument("--vram", type=float, help="VRAM budget in GB (default: the card minus Ash-mini's share)")
     ps.add_argument("--foreground", action="store_true", help="run in this terminal")
     ps.add_argument("--save", action="store_true", help="remember --memory for next time")
     ps.add_argument("--timeout", type=float, default=1800, help="seconds to wait for the model to load")
@@ -378,6 +422,12 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--json", action="store_true")
     sub.add_parser("tune", help="measure and save this machine's fastest safe settings")
     sub.add_parser("update", help="update colibri (git pull)")
+    pmi = sub.add_parser("mini", help="Ash-mini: the small model that answers the python tool's sub-calls")
+    pmi.add_argument("action", nargs="?", default="status",
+                     choices=("install", "use", "start", "stop", "status", "off"))
+    pmi.add_argument("gguf", nargs="?", help="with `use`: a GGUF to serve as Ash-mini (from ashtrain export)")
+    pmi.add_argument("--repo", help=f"with `install`: Hugging Face repo (default Qwen/Qwen3-4B-GGUF)")
+    pmi.add_argument("--quant", help="with `install`: quantization (default Q4_K_M)")
     pse = sub.add_parser("sense", help="Ash-Sense: the small embedding model for code search and /watch")
     pse.add_argument("action", nargs="?", default="status", choices=("install", "start", "stop", "status"))
     return ap
@@ -393,7 +443,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     handlers = {"doctor": cmd_doctor, "models": cmd_models, "install": cmd_install, "setup": cmd_install,
                 "start": cmd_start, "stop": cmd_stop, "status": cmd_status, "logs": cmd_logs,
-                "plan": cmd_plan, "tune": cmd_tune, "update": cmd_update, "sense": cmd_sense}
+                "plan": cmd_plan, "tune": cmd_tune, "update": cmd_update, "sense": cmd_sense,
+                "mini": cmd_mini}
     if not a.cmd:
         ap.print_help()
         return 0

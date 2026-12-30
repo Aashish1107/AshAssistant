@@ -5,5 +5,8 @@ torch>=2.4
 transformers>=4.51
 peft>=0.13
 safetensors
+# llama.cpp's GGUF converter (ashtrain export):
+sentencepiece
+numpy
 # 4-bit QLoRA on an 8 GB card (NVIDIA only):
 bitsandbytes>=0.45; platform_system != "Darwin"

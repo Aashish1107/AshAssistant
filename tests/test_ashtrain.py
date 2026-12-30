@@ -140,6 +140,28 @@ class TorchTests(unittest.TestCase):
         self.assertLess(end, start)
         self.assertFalse(any(p.requires_grad for p in model.parameters()))   # the model stayed frozen
 
+    def test_export_merge_and_mhc_refusal(self):
+        import torch
+        from peft import LoraConfig, get_peft_model
+        from ashtrain.export import merge
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            base = self.tiny()
+            base.save_pretrained(tmp / "base")
+            self.tokenizer().save_pretrained(tmp / "base")
+            lora = get_peft_model(self.tiny(), LoraConfig(r=4, target_modules=["q_proj"], init_lora_weights=False))
+            (tmp / "run").mkdir()
+            lora.save_pretrained(str(tmp / "run" / "adapter"))
+            merged_dir = merge(str(tmp / "base"), str(tmp / "run" / "adapter"), tmp / "merged", dtype="float32", log=None)
+            from transformers import AutoModelForCausalLM
+            merged = AutoModelForCausalLM.from_pretrained(merged_dir)
+            ids = torch.randint(0, 300, (1, 8))
+            with torch.no_grad():
+                self.assertTrue(torch.allclose(merged(ids).logits, lora(ids).logits, atol=1e-4))
+            torch.save({"n": 4, "state": {}}, tmp / "run" / "mhc.pt")
+            with self.assertRaises(ValueError):
+                merge(str(tmp / "base"), str(tmp / "run" / "adapter"), tmp / "merged2", log=None)
+
     def test_decision_head(self):
         import random
         from ashtrain.head import DecisionHead, train_head

@@ -13,7 +13,7 @@ dependencies = []          # standard library only
 
 [project.optional-dependencies]
 # ashtrain (fine-tuning). On Windows + NVIDIA install the CUDA build of torch first.
-train = ["torch>=2.4", "transformers>=4.51", "peft>=0.13", "safetensors",
+train = ["torch>=2.4", "transformers>=4.51", "peft>=0.13", "safetensors", "sentencepiece", "numpy",
          "bitsandbytes>=0.45; platform_system != 'Darwin'"]
 
 [project.scripts]

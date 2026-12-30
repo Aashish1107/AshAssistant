@@ -56,7 +56,8 @@ DEFAULTS: Dict[str, Any] = {
     },
     # Ash-mini: a small model (Qwen3-4B, fine-tuned by ashtrain) that answers the
     # python tool's sub-calls on its own colibri server, so Ash-Core's slots stay free.
-    "mini": {"enabled": False, "base_url": "http://127.0.0.1:8001/v1", "model": ""},
+    "mini": {"enabled": False, "base_url": "http://127.0.0.1:8001/v1", "model": "", "model_dir": "",
+             "port": 8001, "vram_gb": 3, "kv_slots": 4, "ctx": 32768, "auto_start": True},
     # Training data for ashtrain (Tier B): each request's conversation, saved locally
     # as JSONL. Off unless you turn it on; /rate good|bad labels the last one.
     "trajectories": {"enabled": False, "dir": ""},

@@ -5,6 +5,7 @@
   python -m ashtrain data --subcalls --out mini.jsonl   Ash-Core's sub-call answers -> Ash-mini's set
   python -m ashtrain sft --model Qwen/Qwen3-4B --data sft.jsonl --out runs/sft --load-4bit
   python -m ashtrain mhc-compare ...same args... plain vs mHC retrofit, held-out loss
+  python -m ashtrain export --base Qwen/Qwen3-4B --adapter runs/mini/adapter --out runs/mini --deploy
   python -m ashtrain head --out head.json        decision head on Ash-Core's hidden states
   python -m ashtrain think --model Qwen/Qwen3-1.7B --data sft.jsonl --out link.pt
 
@@ -164,6 +165,13 @@ def cmd_think(a) -> int:
     return 0
 
 
+def cmd_export(a) -> int:
+    from .export import export
+    result = export(a.base, a.adapter, a.out, quant=a.quant, deploy=a.deploy, llama_cpp=a.llama_cpp)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="ashtrain", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -193,6 +201,13 @@ def build_parser() -> argparse.ArgumentParser:
         ps.add_argument("--seed", type=int, default=0)
         if name == "sft":
             ps.add_argument("--mhc", action="store_true", help="add the mHC retrofit (experimental)")
+    pe = sub.add_parser("export", help="merge a LoRA, convert to GGUF, and (with --deploy) make it Ash-mini")
+    pe.add_argument("--base", required=True, help="the base model the adapter was trained on")
+    pe.add_argument("--adapter", required=True, help="the adapter folder (runs/<name>/adapter)")
+    pe.add_argument("--out", required=True)
+    pe.add_argument("--quant", default="Q4_K_M", help="Q4_K_M (needs llama-quantize), q8_0, f16 or bf16")
+    pe.add_argument("--deploy", action="store_true", help="import into colibri and use it as Ash-mini")
+    pe.add_argument("--llama-cpp", help="a llama.cpp source folder (default: fetched into ~/.ashcode/sense)")
     ph = sub.add_parser("head", help="decision head on Ash-Core's hidden states (needs the colibri patch)")
     ph.add_argument("inputs", nargs="*")
     ph.add_argument("--out", required=True)
@@ -215,7 +230,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = build_parser()
     a = ap.parse_args(argv)
     handlers = {"check": cmd_check, "data": cmd_data, "sft": cmd_sft, "mhc-compare": cmd_mhc_compare,
-                "head": cmd_head, "think": cmd_think}
+                "export": cmd_export, "head": cmd_head, "think": cmd_think}
     if not a.cmd:
         ap.print_help()
         return 0

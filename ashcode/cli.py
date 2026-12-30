@@ -88,8 +88,10 @@ def ensure_server(config: Config, client: ChatClient, ui: UI) -> bool:
                "Or use any OpenAI-compatible server: ashcode --base-url http://host:port/v1")
         return False
     mgr = Colibri.from_settings(local, out=ui.info)
-    plan = build_plan(local.get("memory_profile", "balanced"), detect(local.get("models_dir") or None),
-                      kv_slots=int(local.get("kv_slots", 4) or 1))
+    from ashai.mini import core_vram_budget
+    hw = detect(local.get("models_dir") or None)
+    plan = build_plan(local.get("memory_profile", "balanced"), hw, kv_slots=int(local.get("kv_slots", 4) or 1),
+                      vram_gb=core_vram_budget(hw.best_vram_gb, config.get("mini") or {}))
     model_name = (cfg.get("model") or {}).get("name") or Path(cfg.get("model_dir", "")).name
     ui.info(f"Starting the local AI: {model_name} on colibri ({plan.describe()})")
     try:
@@ -196,9 +198,30 @@ class App:
         except KeyboardInterrupt:
             self.ui.info(f"\n  stopped watching ({watcher.wakes}/{watcher.windows} windows woke AshCode)")
 
+    def ensure_mini(self) -> None:
+        """Start Ash-mini (the sub-call model) when it is enabled, installed and down."""
+        mini = self.config.get("mini") or {}
+        if not (mini.get("enabled") and mini.get("auto_start", True)) or not _is_local(mini.get("base_url", "")):
+            return
+        try:
+            from ashai.colibri import server_ready
+            from ashai.mini import Mini
+            if server_ready(mini["base_url"]):
+                return
+            m = Mini(mini, out=self.ui.info)
+            if m.model_dir():
+                self.ui.spinner.start("Starting Ash-mini")
+                try:
+                    m.start(wait=300)
+                finally:
+                    self.ui.spinner.stop()
+        except Exception as error:
+            self.ui.warn(f"  (Ash-mini did not start: {error}; sub-calls use Ash-Core)")
+
     def connect(self) -> bool:
         if not ensure_server(self.config, self.client, self.ui):
             return False
+        self.ensure_mini()
         try:
             self.client.resolve_model()
         except LLMError as error:
