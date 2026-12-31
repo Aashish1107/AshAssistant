@@ -152,12 +152,25 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 
 **Permissions:** reading is always allowed. Edits, commands and web fetches ask first, showing a diff or the command. Answer *2* to always allow that kind of command in this project; the rule is saved to `.ash/settings.local.json`. Modes (`/mode`): `default`, `accept-edits`, `plan` (read-only), `yolo` (never ask; use it in a sandbox). Simple read-only commands such as `git status` or `ls` run without asking.
 
-**In the session:** `/help`, `/clear`, `/compact`, `/mode`, `/model`, `/think on|off`, `/status`, `/init` (writes an `ASH.md` describing your project), `/memory`, `/todos`, `/resume`, `/permissions`, `/watch <cmd>`, `/index`, `/rate good|bad`, `/ai status|start|stop|sense`. Shortcuts:
+### The session screen
 
-- `!cmd` runs a command yourself and shares its output with AshCode.
-- `#note` adds a note to ASH.md.
-- `@file` attaches a file's contents.
-- Ctrl+C interrupts.
+In a terminal, AshCode draws a live screen: the conversation scrolls above, and a bordered input box stays at the bottom with a status line under it (permission mode on the left; model and context use on the right). While AshCode works, an ember spinner shows the elapsed time and tokens so far.
+
+- **Typing.** `/` opens a menu of commands with descriptions; `@` completes file paths; `↑ ↓` recall earlier prompts. End a line with `\` (or press Alt+Enter) for a new line. A big paste becomes `[Pasted text #1 +40 lines]` in the box and is sent in full.
+- **While it works.** Keep typing: Enter queues the message for when the current request finishes. **Esc** interrupts. **Shift+Tab** switches the permission mode (default → accept edits → plan). Ctrl+O shows or hides the model's thinking.
+- **Dialogs.** Permission requests are menus: arrows or `1`/`2`/`3`, Enter to confirm, Esc to refuse. Option 3 asks what to do instead. Edits show a numbered, shaded diff.
+- **Going back.** Esc Esc (or `/rewind`) lists your earlier messages; pick one, and the conversation returns to just before it with that message back in the box to edit. Files on disk are not changed.
+- **Other keys.** `?` on an empty box lists the keys; Ctrl+L clears the screen; Ctrl+C twice or Ctrl+D quits.
+
+**Colours.** Two themes: **dark** is black and red; **light** is white with blue and cyan. The first start asks which one you want; `/theme` changes it (with a live preview), or use `--theme dark|light|auto`. `auto` follows the terminal (and Windows' app theme). `/theme paint on` also sets the terminal's own background to black or white while AshCode runs.
+
+**Commands:** `/help`, `/clear`, `/compact [focus]`, `/context` (what fills the window, as a bar), `/cost`, `/rewind`, `/resume`, `/export [file]` (the conversation as Markdown), `/mode`, `/model`, `/models`, `/think on|off|auto`, `/theme`, `/status`, `/config`, `/init` (writes an `ASH.md` describing your project), `/memory`, `/todos`, `/permissions`, `/watch <cmd>`, `/index`, `/rate good|bad`, `/ai status|start|stop|sense|mini`, `/doctor`, `/exit`.
+
+**Your own commands:** put a Markdown prompt in `.ash/commands/<name>.md` (project) or `~/.ashcode/commands/<name>.md` (yours) and it becomes `/<name>`. `$ARGUMENTS` (or `$1`…`$9`) is replaced by what you type after it; an optional front matter sets `description:` and `argument-hint:`. Subfolders make `/folder:name`. Prompts in `.claude/commands/` are read too.
+
+**Shortcuts:** `!cmd` runs a command yourself and shares its output with AshCode; `#note` adds a note to ASH.md; `@file` attaches a file's contents.
+
+`--plain` (or a non-terminal stdin/stdout) uses the simple line-by-line interface instead.
 
 **Project memory:** `ASH.md` in the project root, or `AGENTS.md` / `CLAUDE.md`, plus `~/.ashcode/ASH.md`, is added to the instructions of every session.
 
@@ -166,7 +179,7 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 - **Small, stable prompt.** The system prompt plus tool schemas is about 2,400 tokens, compared with 5,000–14,000 for other agent CLIs. It is byte-identical across turns, so colibri's KV-prefix cache only reads what is new. Past reasoning is sent back (`preserve_thinking`) so Qwen3.6's cache keeps matching.
 - **Tool calls from imperfect models.** If the server refuses native tools, AshCode falls back to text tool calls (`<tool_call>` blocks). It also salvages calls a model wrote as text, accepts sloppy JSON, maps common tool-name aliases, and stops a model that repeats the same failing call.
 - **Context handling.** The context window is read from the server. When it gets close to the limit, AshCode compacts the conversation into a model-written summary (reusing the KV cache); after `context_length_exceeded` it compacts and retries.
-- **Responsive.** It streams answers and reasoning, shows a spinner with the elapsed time while the model reads a long prompt, and Ctrl+C works on Windows too.
+- **Responsive.** It streams answers and reasoning, shows a spinner with the elapsed time while the model reads a long prompt, and Esc (or Ctrl+C) interrupts on Windows too.
 
 ## Settings
 
@@ -180,6 +193,8 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
   "permissions": {"allow": ["bash(npm test:*)", "edit_file(src/**)"], "deny": ["bash(rm:*)"]},
   "tool_mode": "auto",
   "thinking": null,
+  "theme": "auto",
+  "paint_background": false,
   "local_ai": {"memory_profile": "balanced", "kv_slots": 4, "colibri_dir": "", "models_dir": ""},
   "rlm": {"enabled": true, "offload_chars": 12000, "max_iterations": 20, "max_subcalls": 64},
   "sense": {"enabled": true, "base_url": "http://127.0.0.1:8090/v1", "model": "qwen3-embedding-0.6b"},
@@ -192,7 +207,9 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 ```
 ashcode/   the agent: cli.py (REPL, slash commands), agent.py (loop, compaction), llm.py (streaming
            OpenAI client, tool-call parsing), tools/ (files, shell, search, web, todo, repl,
-           semantic), sense.py (code index, watcher), permissions.py, prompts.py, session.py, ui.py
+           semantic), sense.py (code index, watcher), permissions.py, prompts.py, session.py,
+           tui.py (the live screen: input box, menus, dialogs), term.py (raw keys, widths),
+           theme.py (dark: black and red; light: white, blue, cyan), markdown.py, ui.py (plain UI)
 ashai/     the local AI: hardware.py, catalog.py (model choice), memory.py (expert-memory
            profiles, KV slots), colibri.py (install/start/stop, engine patches), sense.py
            (embedding server), patches/ (Ash's colibri patch), cli.py

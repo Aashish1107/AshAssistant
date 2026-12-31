@@ -7,7 +7,10 @@ import shutil
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from . import theme as themes
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -31,39 +34,35 @@ def setup_console() -> None:
             os.system("")
 
 
-def _color_enabled() -> bool:
-    if os.environ.get("NO_COLOR"):
-        return False
-    if os.environ.get("FORCE_COLOR"):
-        return True
-    return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+class _ThemeSwitch(type):
+    @property
+    def on(cls) -> bool:
+        return themes.current.on
 
 
-class C:
-    on = _color_enabled()
+class C(metaclass=_ThemeSwitch):
+    """Colours by meaning, from the current theme (dark: black and red; light: white, blue, cyan)."""
 
-    @classmethod
-    def wrap(cls, code: str, text: str) -> str:
-        return f"\033[{code}m{text}\033[0m" if cls.on else text
-
-    @classmethod
-    def dim(cls, t: str) -> str: return cls.wrap("2", t)
-    @classmethod
-    def bold(cls, t: str) -> str: return cls.wrap("1", t)
-    @classmethod
-    def red(cls, t: str) -> str: return cls.wrap("31", t)
-    @classmethod
-    def green(cls, t: str) -> str: return cls.wrap("32", t)
-    @classmethod
-    def yellow(cls, t: str) -> str: return cls.wrap("33", t)
-    @classmethod
-    def blue(cls, t: str) -> str: return cls.wrap("34", t)
-    @classmethod
-    def magenta(cls, t: str) -> str: return cls.wrap("35", t)
-    @classmethod
-    def cyan(cls, t: str) -> str: return cls.wrap("36", t)
-    @classmethod
-    def orange(cls, t: str) -> str: return cls.wrap("38;5;208", t)
+    @staticmethod
+    def dim(t: str) -> str: return themes.current.style(t, "dim")
+    @staticmethod
+    def bold(t: str) -> str: return themes.current.style(t, bold=True)
+    @staticmethod
+    def red(t: str) -> str: return themes.current.style(t, "error")
+    @staticmethod
+    def green(t: str) -> str: return themes.current.style(t, "ok")
+    @staticmethod
+    def yellow(t: str) -> str: return themes.current.style(t, "warn")
+    @staticmethod
+    def blue(t: str) -> str: return themes.current.style(t, "accent")
+    @staticmethod
+    def magenta(t: str) -> str: return themes.current.style(t, "plan")
+    @staticmethod
+    def cyan(t: str) -> str: return themes.current.style(t, "accent2")
+    @staticmethod
+    def orange(t: str) -> str: return themes.current.style(t, "accent")
+    @staticmethod
+    def accent(t: str) -> str: return themes.current.style(t, "accent")
 
 
 def term_width() -> int:
@@ -107,7 +106,7 @@ class Spinner:
             elapsed = time.monotonic() - self.started
             hint = "  (reading the prompt: a local model's first turn is the slow one)" if elapsed > 20 else ""
             line = f"{self.FRAMES[i % len(self.FRAMES)]} {self.label}… {elapsed:.0f}s · ctrl+c to interrupt{hint}"
-            sys.stdout.write("\r" + C.orange(line[: term_width() - 1]) + "\033[K")
+            sys.stdout.write("\r" + C.accent(line[: term_width() - 1]) + "\033[K")
             sys.stdout.flush()
             i += 1
 
@@ -185,7 +184,7 @@ class UI:
         elif kind == "text":
             if self._mode != "text":
                 self._close_stream()
-                self.out(C.cyan("● "), end="")
+                self.out(C.bold("● "), end="")
                 self._mode = "text"
             self.out(data, end="")
             self._line_open = not str(data).endswith("\n")
@@ -204,7 +203,7 @@ class UI:
 
     # ---- tools ---------------------------------------------------------
     def tool_call(self, label: str) -> None:
-        self.out(C.green("● ") + C.bold(label))
+        self.out(C.accent("● ") + C.bold(label))
 
     def tool_result(self, summary: str, is_error: bool = False, display: Optional[str] = None,
                     kind: str = "") -> None:
@@ -248,20 +247,20 @@ class UI:
         if not self.interactive:
             return "no", "not allowed in non-interactive mode (use --mode or an allow rule)"
         width = term_width()
-        self.out(C.yellow("╭" + "─" * (width - 2)))
-        self.out(C.yellow("│ ") + C.bold("AshCode wants to run: ") + label)
+        self.out(C.accent("╭" + "─" * (width - 2)))
+        self.out(C.accent("│ ") + C.bold("AshCode wants to run: ") + label)
         if preview:
-            self.out(C.yellow("│"))
+            self.out(C.accent("│"))
             if preview.startswith(("---", "@@", "new file")) or "\n+" in preview:
-                self.render_diff(preview, indent=C.yellow("│ ") + " ", max_lines=40)
+                self.render_diff(preview, indent=C.accent("│ ") + " ", max_lines=40)
             else:
                 for line in preview.splitlines()[:20]:
-                    self.out(C.yellow("│ ") + " " + line)
-        self.out(C.yellow("│"))
-        self.out(C.yellow("│ ") + "1. Yes")
-        self.out(C.yellow("│ ") + f"2. Yes, and {always_text}")
-        self.out(C.yellow("│ ") + "3. No, and tell AshCode what to do instead")
-        self.out(C.yellow("╰" + "─" * (width - 2)))
+                    self.out(C.accent("│ ") + " " + line)
+        self.out(C.accent("│"))
+        self.out(C.accent("│ ") + "1. Yes")
+        self.out(C.accent("│ ") + f"2. Yes, and {always_text}")
+        self.out(C.accent("│ ") + "3. No, and tell AshCode what to do instead")
+        self.out(C.accent("╰" + "─" * (width - 2)))
         while True:
             try:
                 answer = input(C.bold("  choice [1/2/3]: ")).strip().lower()
@@ -278,6 +277,93 @@ class UI:
                     feedback = ""
                 return "no", feedback
             self.out("  type 1, 2 or 3")
+
+    # ---- the session (the TUI does these in place) -------------------------
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        self.spinner.stop()
+
+    @contextmanager
+    def working(self, label: Optional[str] = None) -> Iterator[None]:
+        try:
+            yield
+        finally:
+            if label is None:
+                self.out("")
+
+    @contextmanager
+    def suspend(self) -> Iterator[None]:
+        yield
+
+    def set_status(self, text: Optional[str]) -> None:
+        if self.quiet or not self.interactive:
+            return
+        sys.stdout.write("\r" + C.dim((text or "")[: term_width() - 1]) + "\033[K" + ("" if text else ""))
+        sys.stdout.flush()
+
+    def echo_user(self, text: str) -> None:
+        pass   # the terminal already shows what was typed
+
+    def prefill(self, text: str) -> None:
+        self.info("  (to edit and resend:) " + text.replace("\n", " ")[:200])
+
+    def clear_screen(self) -> None:
+        self.out("\033[2J\033[H", end="")
+
+    def welcome(self, title: str, subtitle: str, facts: Sequence[Tuple[str, str]], tips: Sequence[str]) -> None:
+        self.out(C.accent(BANNER.rstrip("\n")))
+        self.out(f"  {C.bold(title)} · {subtitle}")
+        for key, value in facts:
+            self.out(C.dim(f"  {key}: {value}"))
+        if tips:
+            self.out(C.dim("  " + " · ".join(tips)))
+        self.out("")
+
+    def read_line(self) -> Optional[str]:
+        """One message: \\ at a line end continues it, \"\"\" opens a multi-line block. None at EOF."""
+        prompt = C.accent("› ") if C.on else "> "
+        try:
+            line = input(prompt)
+        except EOFError:
+            return None
+        if line.strip() == '"""':
+            lines = []
+            while True:
+                try:
+                    more = input("… ")
+                except EOFError:
+                    break
+                if more.strip() == '"""':
+                    break
+                lines.append(more)
+            return "\n".join(lines)
+        while line.endswith("\\"):
+            try:
+                line = line[:-1] + "\n" + input("… ")
+            except EOFError:
+                break
+        return line
+
+    def choose(self, title: str, options: Sequence[Tuple[str, Any]], body: Sequence[str] = (),
+               selected: int = 0, cancel: Any = None, on_change: Optional[Callable[[Any], None]] = None) -> Any:
+        if not self.interactive:
+            return cancel
+        self.out(C.bold(title))
+        for line in body:
+            self.out("  " + line)
+        for i, (label, _) in enumerate(options):
+            self.out(f"  {i + 1}. {label}")
+        try:
+            answer = input(C.bold(f"  choice [1-{len(options)}, enter: {selected + 1}]: ")).strip()
+        except EOFError:
+            return cancel
+        if not answer:
+            return options[selected][1]
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][1]
+        return cancel
 
     def confirm(self, question: str, default: bool = True) -> bool:
         if not self.interactive:

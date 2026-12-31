@@ -215,7 +215,7 @@ def packages():
     s.pid = "p"
     package(s, 40, 60, 330, 320, "ashcode", [
         "cli · agent · llm · config · permissions",
-        "prompts · session · sense · ui",
+        "prompts · session · sense · tui · theme · ui",
     ], "blue", ("tools", ["base · files · shell · search · semantic", "repl (+ _repl_worker) · web · todo"]))
     package(s, 440, 60, 320, 180, "ashai", ["cli · colibri · catalog · hardware", "memory · mini · sense"], "red",
             ("patches", ["0001-qwen36-hidden-states.patch"]))

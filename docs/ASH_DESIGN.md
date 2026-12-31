@@ -44,6 +44,7 @@ Training decisions (30 Dec 2026):
 | Sub-call logging and `ashtrain data --subcalls` (Ash-mini's distillation set) | RLM | `ashcode/tools/_repl_worker.py`, `ashtrain/data.py` | end to end |
 | Ash-mini: `ashai mini install/use/start/stop`, VRAM split (3 GB Ash-mini, the rest Ash-Core) | RLM | `ashai/mini.py` | a tiny Ash-mini served by colibri's qwen36 engine answered AshCode's `llm_batch`; the root model got none |
 | `ashtrain export`: LoRA merge, llama.cpp GGUF conversion, Q4_K_M, deploy | — | `ashtrain/export.py` | tiny Qwen3: sft → export → coli import → serve → answers |
+| AshCode session screen: bordered input box, `/` and `@` menus, type-ahead queue, Esc to interrupt, Shift+Tab modes, permission menus, numbered diffs, Esc Esc rewind, custom commands; themes dark (black and red) and light (white, blue, cyan) | — | `ashcode/tui.py`, `theme.py`, `term.py`, `markdown.py` | 26 unit tests; driven in a pseudo-terminal against the scripted server in both themes (menus, streamed Markdown, an edit approved in the dialog and applied, mode switch, queued message, theme picker). Not yet run on Windows |
 
 Not yet measured: anything on your real model and PC. Run `ashbench` first, then
 turn techniques on or off one at a time and compare runs.

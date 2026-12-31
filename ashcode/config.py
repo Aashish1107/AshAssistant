@@ -32,6 +32,8 @@ DEFAULTS: Dict[str, Any] = {
     "max_tokens": None,          # None: the server's ceiling
     "thinking": None,            # None: the model's default; True/False forces it
     "show_thinking": True,
+    "theme": "auto",             # auto | dark (black and red) | light (white with blue and cyan)
+    "paint_background": False,   # also set the terminal's background to black / white while AshCode runs
     "context_window": 0,         # 0: ask the server (/v1/models context_length)
     "auto_compact": True,
     "compact_threshold": 0.80,
