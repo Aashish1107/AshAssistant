@@ -1129,7 +1129,7 @@ class TUI(UI):
             rows.append("        " + t.style(pad(k, keyw), "dim") + v)
         out = box(rows, cols, "accent")
         if tips:
-            out.append(" " + t.style(" · ".join(tips), "faint"))
+            out += [t.style(row, "faint") for row in wrap(" · ".join(tips), cols - 1, " ", " ")]
         self._print(out + [""])
 
     # ---- reading input -------------------------------------------------

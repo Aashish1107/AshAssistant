@@ -823,13 +823,17 @@ class App:
         home = str(Path.home())
         if cwd.startswith(home):
             cwd = "~" + cwd[len(home):]
-        facts = [("model", self.client.model or "?"),
-                 ("server", f"{engine}{host}" + (f" · {window // 1000}k context" if window else "")),
+        server = f"{engine}{host}" + (f" · {window // 1000}k context" if window else "")
+        if os.environ.get("ASHCODE_DEMO"):
+            server = "built-in demo: scripted answers, no model (the tools are real)"
+        facts = [("model", self.client.model or "?"), ("server", server),
                  ("folder", cwd), ("mode", self.permissions.mode)]
         tips = []
         if not load_memory(self.config.project_root, self.config.home):
             tips.append("/init writes ASH.md")
         tips += ["/ commands", "@ files", "! shell", "shift+tab modes", "esc interrupts"]
+        if os.environ.get("ASHCODE_DEMO"):
+            tips = ['try "explain cart.py"', '"fix the failing test"', '"write a long answer" + esc'] + tips[-4:]
         self.ui.welcome(f"AshCode {__version__}", "your local coding agent", facts, tips)
 
     def repl(self, first: Optional[str] = None, resume: Optional[str] = None,
@@ -984,7 +988,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="AshCode: a local coding agent in your terminal (Claude Code-style), "
                     "running on a local model through colibri.",
         epilog="Local AI: `ashcode setup` installs colibri and the best model for this PC; "
-               "`ashcode ai <cmd>` runs ashai commands (status, start, stop, models, doctor).")
+               "`ashcode ai <cmd>` runs ashai commands (status, start, stop, models, doctor). "
+               "No model yet? `ashcode demo` shows AshCode at work with scripted answers.")
     ap.add_argument("prompt", nargs="*", help="a first message (with -p: the whole task)")
     ap.add_argument("-p", "--print", action="store_true", help="run the prompt, print the answer, exit")
     ap.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the last conversation")
@@ -1011,6 +1016,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     setup_console()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ("demo", "--demo"):
+        from .demo import main as demo_main
+        return demo_main(argv[1:])
     if argv and argv[0] in ("ai", "setup", "install", "doctor"):
         from ashai.cli import main as ashai_main
         sub = argv[1:] if argv[0] == "ai" else (["install"] + argv[1:] if argv[0] in ("setup", "install") else argv)
@@ -1023,6 +1031,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     }
     if args.no_auto_start:
         overrides["auto_start_local_ai"] = False
+    if os.environ.get("ASHCODE_DEMO"):   # the stand-in model: no side servers, nothing recorded for training
+        overrides.update(sense={"enabled": False}, mini={"enabled": False}, trajectories={"enabled": False})
     if args.theme:
         overrides["theme"] = args.theme
     config = load_config(overrides)

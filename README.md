@@ -144,6 +144,7 @@ ashcode                         interactive session in the current folder
 ashcode "fix the failing test"  start with a first message
 ashcode -p "explain src/app.py" print mode: answer and exit (pipe-friendly: git diff | ashcode -p "review")
 ashcode -c / ashcode -r [id]    continue / resume a saved conversation
+ashcode demo                    try it without a model (scripted answers, sample project)
 ashcode --mode plan             read-only: investigate and propose, change nothing
 ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-compatible server (Ollama, LM Studio, llama.cpp...)
 ```
@@ -151,6 +152,8 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 **Tools:** `read_file`, `write_file`, `edit_file` (exact, unique replacements, several at once), `bash` (PowerShell or cmd on Windows; the working directory persists between calls), `glob`, `grep` (uses ripgrep when installed), `search_code` (meaning + keywords), `list_dir`, `web_fetch`, `todo_write`, `python` (Ash-Context REPL with `llm_query` / `llm_batch`).
 
 **Permissions:** reading is always allowed. Edits, commands and web fetches ask first, showing a diff or the command. Answer *2* to always allow that kind of command in this project; the rule is saved to `.ash/settings.local.json`. Modes (`/mode`): `default`, `accept-edits`, `plan` (read-only), `yolo` (never ask; use it in a sandbox). Simple read-only commands such as `git status` or `ls` run without asking.
+
+**No model yet?** `ashcode demo` (or `python -m ashcode demo`) opens the real AshCode in a small sample project with a scripted stand-in model, so you can try the screen, tools, permission prompts and commands first. Try "explain cart.py", "fix the failing test" and "write a long answer" (then Esc).
 
 ### The session screen
 

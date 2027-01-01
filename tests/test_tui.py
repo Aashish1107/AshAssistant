@@ -371,5 +371,37 @@ class RewindTests(unittest.TestCase):
                 self.assertEqual(ui.prefilled, "first question")
 
 
+class DemoTests(unittest.TestCase):
+    def test_demo_fixes_the_sample_project(self):
+        import io
+        from contextlib import redirect_stdout
+        from ashcode import cli
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"ASHCODE_HOME": home, "ASHCODE_DEMO_SPEED": "0"}):
+            out = io.StringIO()
+            try:
+                with redirect_stdout(out):
+                    code = cli.main(["demo", "-p", "fix the failing test", "--yolo"])
+                folder = Path(os.getcwd())
+            finally:
+                os.environ.pop("ASHCODE_DEMO", None)
+                os.chdir(cwd)
+            self.assertEqual(code, 0)
+            self.assertIn("return round(result, 2)", (folder / "cart.py").read_text())
+            self.assertIn("3 tests pass", out.getvalue())
+
+    def test_brain_moves(self):
+        from ashcode.demo import MOVES, Brain
+        brain = Brain()
+        self.assertEqual(brain.reply([{"role": "user", "content": "hello there"}])["content"], MOVES)
+        first = brain.reply([{"role": "user", "content": "explain cart.py"}])
+        self.assertEqual(first["tool_calls"][0]["name"], "read_file")
+        rejected = brain.reply([{"role": "user", "content": "fix the failing test"},
+                                {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
+                                {"role": "tool", "content": "The user rejected this call and said: not now"}])
+        self.assertIn("not now", rejected["content"])
+
+
 if __name__ == "__main__":
     unittest.main()
