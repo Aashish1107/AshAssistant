@@ -170,6 +170,8 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 
 In a terminal, AshCode draws a live screen: the conversation scrolls above, and a bordered input box stays at the bottom with a status line under it (permission mode on the left; model and context use on the right). While AshCode works, an ember spinner shows the elapsed time and tokens so far.
 
+- **Commands without `!`.** A line that looks like a command (`dir`, `cd src`, `git status`, `cmake --build build`, `.\build\shop.exe`) runs in your shell (PowerShell on Windows); anything that reads like a sentence goes to AshCode. While you type, the box shows which: a shell-coloured border and a `PS>` prompt mean it will run. **Tab** flips the current line the other way. Words that are also English (make, find, type, start, code) run only with command-like arguments: `make clean` runs, "make the total round to cents" goes to AshCode. `cls` clears the screen; `"shell_detect": false` in settings turns the guessing off.
+- **Shell mode.** Type `!` and press Enter: every line now runs as a command until you type `!` Enter again, type `exit`, or press Esc on an empty line. `/` commands still work inside it. `!command` still runs one command from normal mode.
 - **Typing.** `/` opens a menu of commands with descriptions; `@` completes file paths; `↑ ↓` recall earlier prompts. End a line with `\` (or press Alt+Enter) for a new line. A big paste becomes `[Pasted text #1 +40 lines]` in the box and is sent in full.
 - **While it works.** Keep typing: Enter queues the message for when the current request finishes. **Esc** interrupts. **Shift+Tab** switches the permission mode (default → accept edits → plan). Ctrl+O shows or hides the model's thinking.
 - **Dialogs.** Permission requests are menus: arrows or `1`/`2`/`3`, Enter to confirm, Esc to refuse. Option 3 asks what to do instead. Edits show a numbered, shaded diff.
@@ -182,7 +184,7 @@ In a terminal, AshCode draws a live screen: the conversation scrolls above, and 
 
 **Your own commands:** put a Markdown prompt in `.ash/commands/<name>.md` (project) or `~/.ashcode/commands/<name>.md` (yours) and it becomes `/<name>`. `$ARGUMENTS` (or `$1`…`$9`) is replaced by what you type after it; an optional front matter sets `description:` and `argument-hint:`. Subfolders make `/folder:name`. Prompts in `.claude/commands/` are read too.
 
-**Shortcuts:** `!cmd` runs a command yourself and shares its output with AshCode; `#note` adds a note to ASH.md; `@file` attaches a file's contents.
+**Shortcuts:** commands you run are shared with AshCode (so "fix that" works after a failed build); `#note` adds a note to ASH.md; `@file` attaches a file's contents.
 
 `--plain` (or a non-terminal stdin/stdout) uses the simple line-by-line interface instead.
 

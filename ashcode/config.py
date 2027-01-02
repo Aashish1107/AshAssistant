@@ -38,6 +38,7 @@ DEFAULTS: Dict[str, Any] = {
     # A project can override these in .ash/check.json.
     "check": {"review": "auto", "max_suggestions": 3, "min_confidence": 0.6, "offer_installs": True},
     "paint_background": False,   # also set the terminal's background to black / white while AshCode runs
+    "shell_detect": True,        # run lines that look like commands (git status, dir, cmake ...) without a !
     "context_window": 0,         # 0: ask the server (/v1/models context_length)
     "auto_compact": True,
     "compact_threshold": 0.80,

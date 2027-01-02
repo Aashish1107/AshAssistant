@@ -352,6 +352,74 @@ class FolderDisplayTests(unittest.TestCase):
         self.assertEqual(tui_mod.fit_path("/home/aashi/projects/shop/src", 14), "…/shop/src")
 
 
+class ShellModeTests(unittest.TestCase):
+    KNOWN = {"git", "cmake", "python", "g++", "npm", "make", "find", "code", "sort", "start", "type"}
+
+    def classify(self, text):
+        from ashcode import shellmode
+        return shellmode.classify(text, lambda n: n if n in self.KNOWN else None, lambda p: p in ("cart.py", "."))
+
+    def test_classify(self):
+        commands = ["dir", "cd src", "ls -la", "git status", 'git commit -m "fix the bug in the cart"',
+                    "cmake --build build", "g++ main.cpp -o app", "./build/shop", "make clean", "make -j8",
+                    "find . -name x", "code .", "type cart.py", "Get-ChildItem -Recurse", "dir | findstr x",
+                    "mkdir engine && cd engine", "!anything"]
+        messages = ["make the total round to cents", "fix the failing test", "explain cart.py", "why is it slow?",
+                    "git push my changes to github please", "code a parser for the config file", "hello",
+                    "find where discounts are applied", "sort the list by price", "type the function name",
+                    "the build is broken", "write a long answer"]
+        for c in commands:
+            self.assertEqual(self.classify(c), "command", c)
+        for m in messages:
+            self.assertEqual(self.classify(m), "message", m)
+        self.assertEqual(self.classify("exit"), "exit")
+        self.assertEqual(self.classify("/help"), "slash")
+
+    def setUp(self):
+        self.saved = themes.current
+        themes.use(themes.Theme(name="dark", depth=0))
+        self.ui, self.out, self.patches = make_tui()
+        self.ui.classifier = self.classify
+        self.ui.shell_glyph = "PS>"
+        self.ui.commands = [("/help", "", "commands and keys")]
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        themes.use(self.saved)
+
+    def typed(self, text):
+        self.ui.handle_key(Key("char", text))
+
+    def test_commands_need_no_bang_and_tab_flips(self):
+        self.typed("git status")
+        self.assertIn("PS> runs as a command", strip_ansi(self.out[-1]))
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "!git status")
+        self.typed("git status")
+        self.ui.handle_key(Key("tab"))
+        self.assertIn("sends to AshCode", strip_ansi(self.out[-1]))
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "\x01git status")
+        self.typed("fix the failing test")
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "fix the failing test")
+
+    def test_sticky_shell_mode(self):
+        self.typed("!")
+        self.ui.handle_key(Key("enter"))
+        self.assertTrue(self.ui.shell_sticky)
+        self.assertTrue(self.ui._submitted.empty())
+        self.typed("hello there")                   # a sentence, but shell mode runs every line
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "!hello there")
+        self.typed("/help")                          # AshCode's own commands still work
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "/help")
+        self.ui.handle_key(Key("esc"))               # Esc on an empty line leaves shell mode
+        self.assertFalse(self.ui.shell_sticky)
+
+
 class CustomCommandTests(unittest.TestCase):
     def test_load_and_expand(self):
         from ashcode.cli import expand_command, load_custom_commands

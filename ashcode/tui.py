@@ -40,7 +40,8 @@ PULSE = ["·", "∙", "•", "●", "•", "∙"]
 TOOL_TITLES = {"read_file": "Read", "write_file": "Write", "edit_file": "Update", "bash": "Bash", "glob": "Glob",
                "grep": "Search", "list_dir": "List", "web_fetch": "Fetch", "todo_write": "Todos",
                "python": "Python", "search_code": "Search code"}
-SHORTCUTS = [("/", "commands"), ("@", "mention a file"), ("!", "run a shell command"),
+SHORTCUTS = [("/", "commands"), ("@", "mention a file"), ("git status, dir…", "commands run as typed · tab flips"),
+             ("! then enter", "shell mode on or off"),
              ("#", "add a note to ASH.md"), ("shift+tab", "switch permission mode"),
              ("esc", "interrupt · close a menu"), ("esc esc", "rewind the conversation"),
              ("\\ enter · alt+enter", "new line"), ("↑ ↓", "earlier prompts"), ("ctrl+o", "show or hide thinking"),
@@ -528,6 +529,10 @@ class TUI(UI):
         self.usage_source: Optional[Callable[[], int]] = None
         self.footer_right = ""
         self.cwd_getter: Callable[[], str] = lambda: ""      # the folder shown on the input box
+        self.classifier: Optional[Callable[[str], str]] = None   # command | message | slash | ...
+        self.shell_glyph = "$"
+        self.shell_sticky = False                           # shell mode: every line is a command
+        self.route_override: Optional[str] = None           # Tab flipped this line
         self._title_cwd = ""
 
         self._live: List[str] = []
@@ -747,10 +752,33 @@ class TUI(UI):
         return truncate(t.style(glyph, role, bold=True) + " " + t.style(f"{label}…", "accent2") + detail, cols)
 
     # ---- the input box -------------------------------------------------
+    def _route(self) -> str:
+        """Where the line in the box goes: command, message, slash, memory, exit, help."""
+        text = self.editor.text
+        if not text.strip():
+            return "command" if self.shell_sticky else "message"
+        if text.startswith("!"):
+            return "command"
+        if self.route_override:
+            return self.route_override
+        if text.startswith("/"):
+            first = text.split()[0].lower()
+            if any(first == c[0] for c in self.commands) or not self.shell_sticky:
+                return "slash"
+        if self.shell_sticky:
+            return "command"
+        if self.classifier is None:
+            return "message"
+        try:
+            return self.classifier(text)
+        except Exception:
+            return "message"
+
     def _input_mode(self) -> Tuple[str, str]:
         text = self.editor.text
-        if text.startswith("!"):
-            return "!", "bash"
+        route = self._route()
+        if route == "command":
+            return self.shell_glyph, "bash"
         if text.startswith("#"):
             return "#", "memory"
         mode = self.mode_getter()
@@ -790,7 +818,8 @@ class TUI(UI):
             prefix = t.style(glyph + " ", role, bold=True) if first + i == 0 else "  "
             if not text and focus:
                 hint = "Queue a follow-up message…" if self.busy else \
-                    'Ask AshCode to build, fix or explain something  (/ for commands, ? for keys)'
+                    "Shell mode: type a command  (! then Enter, or Esc, to leave)" if self.shell_sticky else \
+                    'Ask AshCode, or type a command  (/ for commands, ? for keys)'
                 rows.append(prefix + t.style(" ", reverse=True) + t.style(truncate(hint, avail - 1), "faint", italic=True))
                 continue
             seg = text[s:e]
@@ -869,8 +898,19 @@ class TUI(UI):
     def _footer(self, cols: int) -> str:
         t = themes.current
         now = time.monotonic()
+        route = self._route() if self.editor.text.strip() else ""
+        detected = self.classifier is not None and route in ("command", "message") and \
+            not self.editor.text.startswith("!") and (self.shell_sticky or self.route_override or route == "command")
         if self.notice and self.notice[1] > now:
             left = t.style(self.notice[0], self.notice[2])
+        elif detected and route == "command":
+            left = t.style(f"{self.shell_glyph} runs as a command", "bash", bold=True) + \
+                t.style("  tab: send to AshCode instead", "faint")
+        elif detected and route == "message":
+            left = t.style("› sends to AshCode", "accent", bold=True) + t.style("  tab: run it as a command", "faint")
+        elif self.shell_sticky:
+            left = t.style(f"{self.shell_glyph} shell mode", "bash", bold=True) + \
+                t.style("  ! then Enter, or Esc, to leave · tab: send a line to AshCode", "faint")
         else:
             mode = self.mode_getter()
             if mode == "accept-edits":
@@ -1035,12 +1075,14 @@ class TUI(UI):
             self.activity = label
             self._draw()
 
-    def echo_user(self, text: str) -> None:
+    def echo_user(self, text: str, command: bool = False) -> None:
         t = themes.current
         cols = size()[0] - 1
         rows = self._block()
+        glyph, role = (self.shell_glyph + " ", "bash") if command else ("› ", "accent")
         for i, line in enumerate(text.split("\n")[:12]):
-            rows += wrap(t.style(line, "dim"), cols, t.style("› " if i == 0 else "  ", "accent", bold=True), "  ")
+            rows += wrap(t.style(line, "dim"), cols, t.style(glyph if i == 0 else " " * len(glyph), role, bold=True),
+                         " " * len(glyph))
         if text.count("\n") >= 12:
             rows.append(t.style(f"  … {text.count(chr(10)) - 11} more lines", "faint"))
         self._print(rows)
@@ -1232,9 +1274,18 @@ class TUI(UI):
             _thread.interrupt_main()
 
     def _submit(self) -> None:
+        route = self._route()
+        text = self.editor.text
+        detected_command = self.shell_sticky or (self.classifier is not None and not text.startswith("!")
+                                                 and self._classify_plain(text) == "command")
         raw, full = self.editor.take()
+        self.route_override = None
         if not full.strip():
             return
+        if route == "command" and not full.startswith("!"):
+            full = "!" + full                      # AshCode runs lines that start with ! in the shell
+        elif route == "message" and detected_command:
+            full = "\x01" + full                   # looked like a command, but you chose to send it
         if self.editor.remember(raw):
             self._save_history(raw)
         self.show_help = False
@@ -1242,6 +1293,19 @@ class TUI(UI):
             self._submitted.put(full)
         else:
             self.queued.append(full)
+
+    def _classify_plain(self, text: str) -> str:
+        try:
+            return self.classifier(text) if self.classifier else "message"
+        except Exception:
+            return "message"
+
+    def set_shell_mode(self, on: bool) -> None:
+        with self.lock:
+            self.shell_sticky = on
+            self.route_override = None
+            self._flash(f"shell mode {'on: every line runs as a command' if on else 'off'}", "bash", 2.0)
+            self._draw()
 
     def _accept_menu(self, submit: bool) -> bool:
         """Apply the highlighted menu item. True when a menu was open."""
@@ -1274,6 +1338,8 @@ class TUI(UI):
     def handle_key(self, k: Key) -> None:
         with self.lock:
             self._handle_key(k)
+            if not self.editor.text:
+                self.route_override = None
             self._draw()
 
     def _handle_key(self, k: Key) -> None:
@@ -1290,6 +1356,9 @@ class TUI(UI):
                 self.show_help = False
             elif self._menu():
                 self._menu_dismissed = ed.version
+            elif self.shell_sticky and not ed.text:
+                self.shell_sticky = False
+                self._flash("shell mode off", "bash", 1.5)
             elif ed.text:
                 if now - self._last_esc < 0.8:
                     ed.clear()
@@ -1337,6 +1406,13 @@ class TUI(UI):
         if name == "enter":
             if self._accept_menu(submit=True):
                 return
+            if ed.text.strip() == "!":             # ! on its own: shell mode on or off
+                ed.clear()
+                self.shell_sticky = not self.shell_sticky
+                self.route_override = None
+                self._flash(f"shell mode {'on: every line runs as a command' if self.shell_sticky else 'off'}",
+                            "bash", 2.0)
+                return
             if ed.text[:ed.cursor].endswith("\\") and ed.cursor == len(ed.text):
                 ed.backspace()
                 ed.insert("\n")
@@ -1347,7 +1423,10 @@ class TUI(UI):
             ed.insert("\n")
             return
         if name == "tab":
-            self._accept_menu(submit=False)
+            if self._accept_menu(submit=False):
+                return
+            if ed.text.strip() and not ed.text.startswith(("!", "/", "#")):
+                self.route_override = "message" if self._route() == "command" else "command"
             return
         if name in ("up", "down"):
             menu = self._menu()

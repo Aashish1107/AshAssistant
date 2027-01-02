@@ -60,7 +60,10 @@ COMMANDS = [
 ALIASES = {"/quit": "/exit", "/usage": "/cost", "/q": "/exit"}
 SLASH_COMMANDS = [c[0] for c in COMMANDS] + list(ALIASES)
 KEYS_HELP = [
-    ("!<command>", "run a shell command yourself; AshCode sees its output"),
+    ("<command>", "lines that look like commands (git status, dir, cmake --build build) run in the shell"),
+    ("tab", "flip a line between running it as a command and sending it to AshCode"),
+    ("! then enter", "shell mode: every line runs as a command until ! Enter or Esc"),
+    ("!<command>", "always run as a command; AshCode sees the output"),
     ("#<note>", "add a note to this project's ASH.md"),
     ("@path", "attach a file (tab completes)"),
     ("shift+tab", "switch permission mode: default → accept edits → plan"),
@@ -746,6 +749,9 @@ class App:
             (n, c.get("args", ""), c.get("description", "")) for n, c in sorted(self.custom.items())]
         ui.mode_getter = lambda: self.permissions.mode
         ui.cwd_getter = lambda: str(self.ctx.cwd)
+        from . import shellmode
+        ui.shell_glyph = shellmode.prompt_glyph(pick_shell(self.ctx.shell)[0])
+        ui.classifier = self.classify if self.config.get("shell_detect", True) else None
         ui.on_cycle_mode = self.cycle_mode
         ui.file_source = self.project_files
         ui.usage_source = lambda: (self.agent.usage_total.get("completion_tokens", 0) if self.agent else 0)
@@ -988,7 +994,7 @@ class App:
         tips = []
         if not load_memory(self.config.project_root, self.config.home):
             tips.append("/init writes ASH.md")
-        tips += ["/ commands", "@ files", "! shell", "shift+tab modes", "esc interrupts"]
+        tips += ["/ commands", "@ files", "commands run as typed (tab flips)", "! Enter: shell mode", "esc interrupts"]
         if os.environ.get("ASHCODE_DEMO"):
             tips = ['try "explain cart.py"', '"fix the failing test"', '"write a long answer" + esc'] + tips[-4:]
         self.ui.welcome(f"AshCode {__version__}", "your local coding agent", facts, tips)
@@ -1049,18 +1055,32 @@ class App:
             if line == rewind_token:
                 self.rewind()
                 continue
+            forced_message = line.startswith("\x01")     # looked like a command; you chose to send it
+            if forced_message:
+                line = line[1:]
             text = line.strip()
             if not text:
                 continue
-            self.ui.echo_user(line.rstrip())
+            if text == "!" and not self._fancy():       # plain UI: ! on its own toggles shell mode
+                self.ui.set_shell_mode(not getattr(self.ui, "shell_sticky", False))
+                self.ui.info("  shell mode " + ("on: every line runs as a command (! again to leave)"
+                                                if self.ui.shell_sticky else "off"))
+                continue
+            route = self.route_line(text, forced_message)
+            command = text[1:].strip() if text.startswith("!") else text
+            self.ui.echo_user(command if route == "command" else line.rstrip(), command=route == "command")
             try:
-                if text.startswith("/") and not text.startswith("//"):
+                if route == "slash":
                     if not self.slash(text):
                         return 0
-                elif text.startswith("!"):
-                    with self.ui.working("Running " + text[1:].strip()[:40]):
-                        self.shell_shortcut(text[1:].strip())
-                elif text.startswith("#") and len(text) > 1 and not text.startswith("#!"):
+                elif route == "exit":
+                    return 0
+                elif route == "help":
+                    self.slash("/help")
+                elif route == "command":
+                    if not self.run_user_command(command):
+                        return 0
+                elif route == "memory":
                     self.memory_note(text[1:])
                 else:
                     self._run_safely(line)
@@ -1068,6 +1088,54 @@ class App:
                 self.ui.end_turn()
                 self.ui.warn("  ⎿  Interrupted.")
             self.update_footer()
+
+    def _fancy(self) -> bool:
+        from .tui import TUI
+        return isinstance(self.ui, TUI)
+
+    def classify(self, text: str) -> str:
+        from . import shellmode
+        cwd = self.ctx.cwd
+        return shellmode.classify(text, exists=lambda p: (cwd / p).exists())
+
+    def route_line(self, text: str, forced_message: bool = False) -> str:
+        """command | slash | memory | exit | help | message. The live screen has already decided
+        commands (they arrive starting with !); the plain UI decides here."""
+        if forced_message:
+            return "message"
+        if text.startswith("!"):
+            return "command"
+        if text.startswith("/") and not text.startswith("//"):
+            return "slash"
+        if getattr(self.ui, "shell_sticky", False) and not self._fancy():
+            return "command"
+        if text.startswith("#") and len(text) > 1 and not text.startswith("#!"):
+            return "memory"
+        low = text.lower()
+        if low in ("exit", "quit"):
+            return "exit"
+        if low == "help":
+            return "help"
+        if self._fancy() or not self.config.get("shell_detect", True):
+            return "message"
+        return "command" if self.classify(text) == "command" else "message"
+
+    def run_user_command(self, command: str) -> bool:
+        """A command you typed. False to quit AshCode."""
+        low = command.strip().lower()
+        if low in ("cls", "clear"):
+            self.ui.clear_screen()
+            return True
+        if low in ("exit", "quit"):
+            if getattr(self.ui, "shell_sticky", False):
+                self.ui.set_shell_mode(False)
+                return True
+            return False
+        if not command.strip():
+            return True
+        with self.ui.working("Running " + command[:40]):
+            self.shell_shortcut(command)
+        return True
 
     def _run_safely(self, text: str) -> None:
         try:

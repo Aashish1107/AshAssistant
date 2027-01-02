@@ -303,8 +303,11 @@ class UI:
         sys.stdout.write("\r" + C.dim((text or "")[: term_width() - 1]) + "\033[K" + ("" if text else ""))
         sys.stdout.flush()
 
-    def echo_user(self, text: str) -> None:
+    def echo_user(self, text: str, command: bool = False) -> None:
         pass   # the terminal already shows what was typed
+
+    def set_shell_mode(self, on: bool) -> None:
+        self.shell_sticky = on
 
     def prefill(self, text: str) -> None:
         self.info("  (to edit and resend:) " + text.replace("\n", " ")[:200])
@@ -323,7 +326,8 @@ class UI:
 
     def read_line(self) -> Optional[str]:
         """One message: \\ at a line end continues it, \"\"\" opens a multi-line block. None at EOF."""
-        prompt = C.accent("› ") if C.on else "> "
+        glyph = getattr(self, "shell_glyph", "$") if getattr(self, "shell_sticky", False) else "›"
+        prompt = C.accent(glyph + " ") if C.on else glyph + " "
         getter = getattr(self, "cwd_getter", None)
         if callable(getter) and getter():
             self.out(C.dim(str(getter())))          # the folder, above every prompt
