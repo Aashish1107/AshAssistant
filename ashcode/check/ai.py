@@ -58,7 +58,9 @@ def review_system(convention: str, limit: int, root: Optional[Path] = None, lang
     except Exception:
         rules_text = ""
     order = [r for r in (priority or RULES) if r in RULES]
-    return REVIEW_FRAME.format(language={"cpp": "C++"}.get(language, language), rules=rules_text or FALLBACK_RULES,
+    from ..rules import display_name
+    fallback = FALLBACK_RULES if language == "cpp" else ""
+    return REVIEW_FRAME.format(language=display_name(language), rules=rules_text or fallback,
                                convention=convention or "none found", limit=limit,
                                rule_ids="|".join(order),
                                rule_meanings=", ".join(f"{r} = {RULE_IDS[r]}" for r in order))

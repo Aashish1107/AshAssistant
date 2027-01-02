@@ -28,6 +28,19 @@ SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "build", "dist", "out", "tar
              "__pycache__", ".ash", ".idea", ".vscode", "third_party", "external", "vendor", "cmake-build-debug",
              "cmake-build-release"}
 MAX_CHARS = 16000
+# what people type -> the file's name (a "#" in a file name breaks links and some shells)
+ALIASES = {"c#": "csharp", "cs": "csharp", "c-sharp": "csharp", "c++": "cpp", "cxx": "cpp", "cc": "cpp"}
+NAMES = {"cpp": "C++", "csharp": "C#", "python": "Python", "rust": "Rust", "javascript": "JavaScript",
+         "typescript": "TypeScript", "java": "Java", "go": "Go", "general": "general"}
+
+
+def normalize(language: str) -> str:
+    language = (language or "").strip().lower()
+    return ALIASES.get(language, language)
+
+
+def display_name(language: str) -> str:
+    return NAMES.get(language, language)
 
 
 @dataclass
@@ -91,6 +104,7 @@ def folders(project_root: Optional[Path], home: Optional[Path]) -> List[tuple]:
 
 
 def load(language: str, project_root: Optional[Path] = None, home: Optional[Path] = None) -> Optional[Ruleset]:
+    language = normalize(language)
     for source, folder in folders(project_root, home):
         path = folder / f"{language}.md"
         if path.is_file():
@@ -135,7 +149,10 @@ def detect(project_root: Path, home: Optional[Path] = None, limit: int = 4000) -
         for ext in rs.list("extensions"):
             ext_map.setdefault(ext.lower(), lang)
         for marker in rs.list("markers"):
-            if (project_root / marker).exists():
+            # a marker may be a pattern: *.csproj (C# projects are named after themselves)
+            found = any(project_root.glob(marker)) if any(ch in marker for ch in "*?[") else \
+                (project_root / marker).exists()
+            if found:
                 counts[lang] = counts.get(lang, 0) + 1000
     seen = 0
     for dirpath, dirnames, filenames in os.walk(project_root):
@@ -223,7 +240,7 @@ def command(app: Any, rest: str) -> None:
         ui.out("  /rules edit [lang] makes your own copy to edit · /rules check tests the current model with them")
         return
     if verb == "edit":
-        lang = words[1] if len(words) > 1 else (detect(root, home) or ["general"])[0]
+        lang = normalize(words[1]) if len(words) > 1 else (detect(root, home) or ["general"])[0]
         where = ui.choose(f"Edit the {lang} rules for…", [
             ("This project only (.ash/rules/; commit it to share it)", "project"),
             ("All my projects (~/.ashcode/rules/)", "user"), ("Cancel", None)], cancel=None)
@@ -246,7 +263,7 @@ def command(app: Any, rest: str) -> None:
         return
     if verb == "check":
         from . import check
-        lang = words[1] if len(words) > 1 else ""
+        lang = normalize(words[1]) if len(words) > 1 else ""
         check.run_for(app, lang or None, ask=False)
         return
     ui.error("  /rules · /rules edit [lang] · /rules check [lang]")

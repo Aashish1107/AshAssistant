@@ -1,8 +1,9 @@
 """The rules check: how well a model follows the rules files, measured in about a minute.
 
-Ten small pieces of C++ with known answers (a leak, needless copies, an O(n²) lookup, duplicated
-code, an off-by-one, a naming slip, Core Guidelines issues, a leak that must come before a naming
-slip, and two pieces of good code that should get no suggestions). Each goes through the same
+Ten small pieces of code per language (C++ and C# so far, in checks/<lang>.json) with known
+answers: a leak, needless allocations, an O(n²) lookup, duplicated code, an off-by-one, a naming
+slip, guideline issues, a leak that must come before a naming slip, and two pieces of good code
+that should get no suggestions. Each goes through the same
 review request Ash-Check makes, with the current rules files, and is scored:
 
   found   the expected rule was flagged (at Ash-Check's confidence threshold)
@@ -23,9 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from . import NAMES as LANG_NAMES
 from . import SHIPPED, fingerprint, for_language
-
-LANG_NAMES = {"cpp": "C++", "python": "Python", "rust": "Rust", "csharp": "C#", "javascript": "JavaScript"}
 OUTPUT_GUESS = 1500        # tokens a cloud model writes per case, thinking included (an estimate)
 
 
@@ -255,7 +255,7 @@ def offer(app: Any) -> None:
 def run_for(app: Any, language: Optional[str], ask: bool = True) -> Optional[Dict[str, Any]]:
     lang = language or _language(app) or "cpp"
     if not cases_for(lang, app.config.project_root):
-        app.ui.error(f"  there are no rules-check cases for {lang} yet (only cpp so far)")
+        app.ui.error(f"  there are no rules-check cases for {LANG_NAMES.get(lang, lang)} yet (C++ and C# have them)")
         return None
     ui = app.ui
     ui.info(f"  rules check: {app.client.model} with the {LANG_NAMES.get(lang, lang)} rules…")

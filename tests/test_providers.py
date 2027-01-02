@@ -634,6 +634,51 @@ class RulesTests(Home):
         self.assertTrue(0 < est < 1)
 
 
+    def test_csharp_rules(self):
+        cs = rules.load("csharp")
+        self.assertEqual(cs.title, "C# rules")
+        self.assertEqual(cs.priority, ["correct", "leaks", "overhead", "duplicates", "guidelines", "naming"])
+        self.assertIn("async void", cs.body)
+        self.assertIn("Exceptions are fine", cs.body)
+        for typed in ("c#", "C#", "cs", "csharp"):
+            self.assertEqual(rules.load(typed).path.name, "csharp.md")
+        self.assertEqual(rules.load("c++").path.name, "cpp.md")
+        self.assertEqual(rules.display_name("csharp"), "C#")
+        # C# projects are found by their project file, whatever it is called
+        home = Path(os.environ["ASHCODE_HOME"])
+        (self.root / "Shop.csproj").write_text("<Project Sdk=\"Microsoft.NET.Sdk\" />\n")
+        self.assertEqual(rules.detect(self.root, home), ["csharp"])
+        names = [r.path.name for r in rules.active(self.root, home)]
+        self.assertEqual(names, ["general.md", "csharp.md"])
+        from ashcode.check.ai import review_system
+        review = review_system("methods PascalCase", 3, self.root, "csharp")
+        self.assertTrue(review.startswith("You review a developer's C# changes"))
+        self.assertIn("IHttpClientFactory", review)
+        self.assertNotIn("std::unique_ptr", review)          # C++'s rules stay out of a C# review
+
+    def test_rules_check_in_csharp(self):
+        from ashcode.rules import check
+        data = check.cases_for("csharp")
+        self.assertEqual(len(data["cases"]), 10)
+        self.assertEqual(sorted({r for c in data["cases"] for r in c["expect"]}),
+                         ["correct", "duplicates", "guidelines", "leaks", "naming", "overhead"])
+        self.assertEqual(sum(1 for c in data["cases"] if not c["expect"]), 2)
+        by_file = {c["file"]: c for c in data["cases"]}
+
+        class Model:
+            cloud = False
+            provider = "local"
+            model = "qwen"
+
+            def chat(self, messages, tools=None, options=None, on_event=None):
+                assert "You review a developer's C# changes" in messages[0]["content"]
+                case = next(c for f, c in by_file.items() if f"--- {f} " in messages[1]["content"])
+                return AssistantTurn(content=json.dumps({"intent": "x", "suggestions": [
+                    {"rule": r, "title": "t", "confidence": 0.9} for r in case["expect"]]}))
+        result = check.run(Model(), self.root, Path(os.environ["ASHCODE_HOME"]), "csharp")
+        self.assertEqual((result["passed"], result["total"], result["misses"]), (10, 10, {}))
+        self.assertIsNone(result["cost"])        # the local AI: free
+
 def ac_like():
     class C:
         cloud = True
