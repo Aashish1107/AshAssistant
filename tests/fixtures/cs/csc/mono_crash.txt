@@ -1,0 +1,10 @@
+
+Unhandled Exception:
+System.Collections.Generic.KeyNotFoundException: The given key 'kiwi' was not present in the dictionary.
+  at System.Collections.Generic.Dictionary`2[TKey,TValue].get_Item (TKey key) [0x00021] in <12b418a7818c4ca0893feeaaf67f1e7f>:0 
+  at Crash.Price (System.Collections.Generic.Dictionary`2[TKey,TValue] prices, System.String name) [0x00003] in {ROOT}/csc/Crash.cs:8 
+  at Crash.Main (System.String[] args) [0x00025] in {ROOT}/csc/Crash.cs:14 
+[ERROR] FATAL UNHANDLED EXCEPTION: System.Collections.Generic.KeyNotFoundException: The given key 'kiwi' was not present in the dictionary.
+  at System.Collections.Generic.Dictionary`2[TKey,TValue].get_Item (TKey key) [0x00021] in <12b418a7818c4ca0893feeaaf67f1e7f>:0 
+  at Crash.Price (System.Collections.Generic.Dictionary`2[TKey,TValue] prices, System.String name) [0x00003] in {ROOT}/csc/Crash.cs:8 
+  at Crash.Main (System.String[] args) [0x00025] in {ROOT}/csc/Crash.cs:14 

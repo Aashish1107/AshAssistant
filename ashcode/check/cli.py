@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -118,6 +119,12 @@ def check(args: List[str], cwd: Path, config: Any, opts: argparse.Namespace,
     code, output = 0, ""
     if args:
         run_args = args
+        if args[0].lower() in ("csc", "csc.exe") and not shutil.which(args[0]):
+            found = tools.find_csc()
+            if found and not Path(found).name.lower().startswith("mcs"):
+                run_args = [found] + args[1:]          # Visual Studio's csc, found with vswhere
+                if tools.csc_is_legacy(found):
+                    out(f"(using {found}: the .NET Framework's compiler, C# 5 only)")
         if opts.leaks:
             wrapped = tools.leak_wrapper(args)
             if wrapped is None and ask is not None and settings.get("offer_installs", True):
@@ -203,7 +210,10 @@ def doctor(out: Callable[[str], None], ask: Callable[[str], bool]) -> int:
         mark = t.style("✓", "ok") if path else t.style("✗", "error")
         purpose = tools.TOOLS.get(name, {}).get("purpose", "builds your code" if name in ("g++", "cmake") else
                                                  "builds and checks C# (the .NET analyzers come with it)"
-                                                 if name == "dotnet" else "")
+                                                 if name == "dotnet" else
+                                                 ("compiles C# directly" + (" (C# 5 only: the .NET Framework's)"
+                                                                            if path and tools.csc_is_legacy(path) else ""))
+                                                 if name == "csc" else "")
         out(f"  {mark} {name:<13} {path or 'not installed'}" + (t.style(f"  · {purpose}", "dim") if purpose else ""))
     missing = [n for n, p in tools.status().items() if not p and n in tools.TOOLS]
     if missing:

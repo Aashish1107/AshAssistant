@@ -1,0 +1,5 @@
+Microsoft (R) Visual C# Compiler version 4.8.0-7.25569.25 (38896ab4)
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Program.cs(11,31): error CS0246: The type or namespace name 'StringBuilder' could not be found (are you missing a using directive or an assembly reference?)
+Program.cs(15,17): error CS0103: The name 'total' does not exist in the current context

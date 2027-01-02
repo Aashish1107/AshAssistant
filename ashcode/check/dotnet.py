@@ -1,4 +1,4 @@
-"""The C# pack: `dotnet build / run / test`, MSBuild and csc output, unhandled exceptions, test failures.
+"""The C# pack: `dotnet build / run / test`, MSBuild, csc and mcs output, unhandled exceptions, test failures.
 
 What it reads:
   path(line,col): error CS0103: The name 'totl' does not exist in the current context [App.csproj]
@@ -8,7 +8,8 @@ What it reads:
     Failed Shop.Tests.CartTests.Total [4 ms] / Error Message: / Stack Trace: ...   (dotnet test)
 
 Fixes are checked by building a scratch copy of the project (restored once, then incremental
-builds), never the user's own folder.
+builds), never the user's own folder. A program built with csc (or Mono's mcs) is checked by running
+the same csc command on the copy.
 """
 
 from __future__ import annotations
@@ -35,12 +36,27 @@ CS_FILE = re.compile(r"\.(?:cs|csx|razor|cshtml)\(\d+")
 EXC_HEAD = re.compile(r"^\s*(?:Unhandled [Ee]xception[.:]?\s*)(?P<type>(?:[A-Za-z_][\w`]*\.)*[A-Za-z_]\w*)\s*:\s*"
                       r"(?P<msg>.*)$")
 INNER = re.compile(r"^\s*--->\s*(?P<type>(?:[A-Za-z_][\w`]*\.)+[A-Za-z_]\w*)\s*:\s*(?P<msg>.*)$")
-FRAME = re.compile(r"^\s*at (?P<method>.+?)(?: in (?P<file>.+?):line (?P<line>\d+))?\s*$")
+FRAME = re.compile(r"^\s*at (?P<method>.+?)(?:\s+\[0x[0-9a-fA-F]+\])?(?: in (?P<file>.+?):(?:line )?(?P<line>\d+))?\s*$")
+MONO_HEAD = re.compile(r"^\s*Unhandled [Ee]xception:?\s*$")        # Mono: the exception is on the next line
+CSC_NAMES = {"csc", "mcs", "gmcs", "dmcs"}
 TEST_FAILED = re.compile(r"^\s*(?:Failed|X)\s+(?P<name>[\w.`<>,+\[\]()\s\"'-]+?)\s+\[(?P<time>[^\]]*)\]\s*$")
 TEST_SUMMARY = re.compile(r"^\s*Failed!\s+-\s+Failed:\s+(?P<failed>\d+),\s+Passed:\s+(?P<passed>\d+)")
 SKIP_COPY = {"bin", "obj", ".git", ".vs", ".vscode", ".idea", "node_modules", "TestResults", "packages", ".ash"}
 CS_EXT = (".cs",)
 PROJECT_GLOBS = ("*.csproj", "*.sln", "*.slnx", "*.fsproj")
+
+
+def csc_step(command: str) -> str:
+    """The compile step of a command that uses csc or mcs (or `dotnet …/csc.dll`), or ''."""
+    for part in re.split(r"&&|;|\|\|", command):
+        words = part.split()
+        if not words:
+            continue
+        exe = words[0].strip('"').replace("\\", "/").rsplit("/", 1)[-1].lower()
+        exe = exe[:-4] if exe.endswith(".exe") else exe
+        if exe in CSC_NAMES or (exe == "dotnet" and len(words) > 1 and words[1].lower().endswith("csc.dll")):
+            return part.strip()
+    return ""
 
 
 def clean(text: str) -> str:
@@ -58,6 +74,8 @@ def dotnet_phase(words: List[str]) -> Optional[str]:
         return "build"
     if verb in ("run", "watch", "test"):
         return "build+run"
+    if verb.lower().endswith("csc.dll"):           # dotnet …/Roslyn/bincore/csc.dll: the compiler itself
+        return "build"
     if verb.endswith(".dll"):
         return "run"
     return None
@@ -66,8 +84,8 @@ def dotnet_phase(words: List[str]) -> Optional[str]:
 def is_csharp_project(folder: Path) -> bool:
     folder = Path(folder)
     for f in {folder, find_root(folder)}:
-        for pattern in ("*.csproj", "*.sln", "*.slnx", "*/*.csproj", "src/*/*.csproj"):
-            if next(f.glob(pattern), None) is not None:
+        for pattern in ("*.csproj", "*.sln", "*.slnx", "*/*.csproj", "src/*/*.csproj", "*.cs", "src/*.cs"):
+            if next(f.glob(pattern), None) is not None:       # loose .cs files: a program built with csc
                 return True
     return False
 
@@ -76,6 +94,7 @@ def looks_like_output(output: str) -> bool:
     text = clean(output)
     return bool(CS_FILE.search(text) and re.search(r"\b(?:error|warning) CS\d{4}", text)) or \
         "Unhandled exception. System." in text or bool(re.search(r"\berror (?:NU|NETSDK|MSB)\d{4}", text)) or \
+        bool(re.search(r"Unhandled Exception:\s*\n?\s*System\.", text)) or \
         bool(TEST_SUMMARY.search(text) and "Stack Trace:" in text)
 
 
@@ -129,6 +148,9 @@ def parse_msbuild(lines: List[str]) -> List[Diagnostic]:
             origin = m.group("origin").strip()
             file, ln, col = ("" if origin.upper() in ("MSBUILD", "CSC", "EXEC", "VBCSCOMPILER") else origin), 0, 0
         code, sev, msg = m.group("code"), m.group("sev"), m.group("msg").strip()
+        msg = re.sub(r"`([^`']*)'", r"'\1'", msg)          # Mono's mcs quotes `like this'
+        if origin.startswith("Compilation "):              # mcs: "Compilation failed: 2 error(s)"
+            continue
         url = ""
         link = re.search(r"\s*\((https?://[^)\s]+)\)\s*$", msg)
         if link:
@@ -172,14 +194,17 @@ def _frames(lines: List[str], j: int) -> Tuple[List[Tuple[str, str, int]], int]:
         fm = FRAME.match(lines[j])
         if not fm:
             break
-        frames.append((fm.group("method").strip(), (fm.group("file") or "").strip(), int(fm.group("line") or 0)))
+        file = (fm.group("file") or "").strip()
+        if file.startswith("<"):                            # Mono without symbols: "in <3f1b…>:0"
+            file = ""
+        frames.append((fm.group("method").strip(), file, int(fm.group("line") or 0) if file else 0))
         j += 1
     return frames, j
 
 
 def _method_short(method: str) -> str:
     """Shop.Cart.Total() -> Cart.Total;  Program.<Main>$(String[] args) -> top-level code."""
-    name = re.sub(r"\(.*$", "", method)
+    name = re.sub(r"\s*\(.*$", "", method).strip()
     if "<Main>$" in name or name.endswith("<Main>"):
         return "the top-level code in Program.cs"
     m = re.match(r"(?:.*\.)?(?P<cls>[\w`]+)\.<(?P<m>\w+)>d__\d+\.MoveNext", name)   # async state machines
@@ -215,9 +240,17 @@ def _runtime(exc_type: str, msg: str, frames: List[Tuple[str, str, int]], root: 
 
 def parse_exceptions(lines: List[str], root: Optional[Path]) -> List[Diagnostic]:
     out: List[Diagnostic] = []
+    seen = set()
+    lines = list(lines)
+    for k in range(len(lines) - 1):
+        if MONO_HEAD.match(lines[k]) and lines[k + 1].strip():
+            lines[k], lines[k + 1] = "Unhandled exception. " + lines[k + 1].strip(), ""
     i = 0
     while i < len(lines):
         line = lines[i]
+        if line.startswith("[ERROR] FATAL UNHANDLED EXCEPTION:"):
+            line = "Unhandled exception. " + line.split(":", 1)[1].strip()
+            lines[i] = line
         m = EXC_HEAD.match(line)
         if m:
             exc_type, msg = m.group("type"), m.group("msg").strip()
@@ -237,6 +270,10 @@ def parse_exceptions(lines: List[str], root: Optional[Path]) -> List[Diagnostic]
             if j < len(lines) and "End of inner exception" in lines[j]:
                 more, j = _frames(lines, j + 1)
                 frames = frames + more
+            if (exc_type, msg) in seen:        # Mono prints the same exception twice
+                i = max(j, i + 1)
+                continue
+            seen.add((exc_type, msg))
             d = _runtime(exc_type, msg, frames, root)
             if inner:
                 d.extra["inner"] = inner
@@ -368,6 +405,11 @@ class Scratch:
         self.baseline: List[Diagnostic] = []
         self.builds = 0
 
+    @property
+    def compiler(self) -> str:
+        """csc when the command compiles with csc/mcs (or dotnet …csc.dll); dotnet otherwise."""
+        return "csc" if csc_step(self.command) else "dotnet"
+
     # what to build: the same project or solution the command named
     def build_argv(self, restore: bool) -> List[str]:
         try:
@@ -426,7 +468,7 @@ class Scratch:
                     continue
         return True
 
-    def _run(self, argv: List[str]) -> Tuple[int, str]:
+    def _run(self, argv) -> Tuple[int, str]:
         assert self.dir is not None
         try:
             workdir = self.dir / self.cwd.relative_to(self.root)
@@ -435,21 +477,28 @@ class Scratch:
         env = dict(os.environ, DOTNET_CLI_UI_LANGUAGE="en", MSBUILDTERMINALLOGGER="off", DOTNET_NOLOGO="1",
                    DOTNET_CLI_TELEMETRY_OPTOUT="1")
         proc = subprocess.run(argv, cwd=str(workdir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              stdin=subprocess.DEVNULL, timeout=self.BUILD_TIMEOUT, env=env)
+                              stdin=subprocess.DEVNULL, timeout=self.BUILD_TIMEOUT, env=env,
+                              shell=isinstance(argv, str))
         self.builds += 1
         return proc.returncode, proc.stdout.decode("utf-8", "replace")
+
+    def _build(self, restore: bool):
+        if self.compiler == "csc":
+            from .tools import with_csc
+            return with_csc(csc_step(self.command) or self.command)   # a string: run by the shell, as typed
+        return self.build_argv(restore)
 
     def prepare(self) -> bool:
         if self.ready is not None:
             return self.ready
         self.ready = False
-        if not shutil.which("dotnet"):
+        if self.compiler == "dotnet" and not shutil.which("dotnet"):
             self.problem = "dotnet is not on PATH"
             return False
         try:
             if not self._copy():
                 return False
-            code, out = self._run(self.build_argv(restore=True))
+            code, out = self._run(self._build(restore=True))
         except (OSError, subprocess.TimeoutExpired) as error:
             self.problem = f"the scratch build did not run ({type(error).__name__})"
             return False
@@ -478,8 +527,9 @@ class Scratch:
         except (ValueError, TypeError):
             return None
 
-    def check(self, patched: Dict[Path, str], target: Optional[Diagnostic] = None) -> Tuple[Optional[bool], str]:
-        """(verified, note) for the patched files."""
+    def check(self, patched: Dict[Path, str], target: Optional[Diagnostic] = None,
+              edited: Optional[Dict[str, set]] = None) -> Tuple[Optional[bool], str]:
+        """(verified, note) for the patched files. edited: file name -> the lines the fix changed."""
         if not self.prepare():
             return None, f"not checked ({self.problem})"
         originals: Dict[Path, Optional[str]] = {}
@@ -491,7 +541,7 @@ class Scratch:
                 originals[mirror] = mirror.read_text("utf-8", "replace") if mirror.exists() else None
                 mirror.write_text(text, encoding="utf-8")
             try:
-                code, out = self._run(self.build_argv(restore=False))
+                code, out = self._run(self._build(restore=False))
             except (OSError, subprocess.TimeoutExpired) as error:
                 return None, f"not checked ({type(error).__name__})"
         finally:
@@ -511,11 +561,16 @@ class Scratch:
         names = {Path(p).name for p in patched}
         before = {(Path(d.file).name, d.flag, d.message) for d in self.baseline if d.severity == "error"}
         new = [d for d in diags if Path(d.file).name in names and (Path(d.file).name, d.flag, d.message) not in before]
-        if target is not None and not new:
+        # A syntax error hides the rest of the file from the compiler: once it is fixed, the errors it hid
+        # appear. Those are not the fix's fault; an error on a line the fix changed is.
+        near = [d for d in new if d.line in (edited or {}).get(Path(d.file).name, ())]
+        if target is not None and not near:
             still = [d for d in diags if d.flag == target.flag and Path(d.file).name == Path(target.file).name
                      and abs(d.line - target.line) <= 1]
             if not still:
-                return True, "fixes this error (others remain)"
+                more = len({(d.file, d.line, d.flag) for d in new})
+                return True, "fixes this error" + (f" (the compiler now sees {more} more)" if more else
+                                                    " (others remain)" if diags else "")
         return False, "did not build"
 
     def close(self) -> None:
@@ -553,7 +608,13 @@ def verify(fix: Fix, ctx, diag: Optional[Diagnostic] = None) -> Fix:
         fix.verified, fix.verify_note = None, "not checked (rebuild to check)"
         return fix
     ctx._dotnet_budget = budget - 1
-    fix.verified, fix.verify_note = scratch_for(ctx).check(patched, diag)
+    edited: Dict[str, set] = {}
+    for e in fix.edits:
+        path = ctx.resolve(e.file)
+        text = ctx.text(path) if path is not None else None
+        line = e.line or ((text or "").count("\n", 0, max(0, (text or "").find(e.old))) + 1 if e.old else 0)
+        edited.setdefault(Path(e.file).name, set()).update(range(line, line + max(1, e.new.count("\n") + 1)))
+    fix.verified, fix.verify_note = scratch_for(ctx).check(patched, diag, edited)
     return fix
 
 

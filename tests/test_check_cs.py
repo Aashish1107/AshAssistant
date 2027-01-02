@@ -281,6 +281,75 @@ class DotnetBuildTests(Fixture):
         self.assertGreaterEqual(r.hidden_suggestions, 2)               # duplicates and naming held back
 
 
+class CscTests(Fixture):
+    """Programs compiled with csc (Roslyn, as in Visual Studio) or Mono's mcs, and run on .NET or Mono."""
+
+    def csc(self, name, command, code=1, verify=False):
+        root = self.root / "csc"
+        return analyze(command, self.output(f"csc/{name}"), code, root, root, verify=verify)
+
+    def test_detect(self):
+        root = self.root / "csc"
+        self.assertEqual(detect("csc Program.cs", "", root), ("csharp", "build"))
+        self.assertEqual(detect("mcs -debug Crash.cs -out:Crash.exe", "", root), ("csharp", "build"))
+        self.assertEqual(detect("csc /out:app.exe *.cs && app.exe", "", root), ("csharp", "build+run"))
+        self.assertEqual(detect("mono --debug Crash.exe", "", root), ("csharp", "run"))
+        self.assertEqual(detect("dotnet /sdk/Roslyn/bincore/csc.dll Program.cs", "", root), ("csharp", "build"))
+        self.assertEqual(detect("Crash.exe", "", root), ("csharp", "run"))       # loose .cs files: C#
+        self.assertEqual(project_language(root), "csharp")
+        self.assertEqual(dotnet.csc_step('"C:\\BuildTools\\Roslyn\\csc.exe" /out:a.exe a.cs && a.exe'),
+                         '"C:\\BuildTools\\Roslyn\\csc.exe" /out:a.exe a.cs')
+        self.assertEqual(dotnet.csc_step("dotnet build"), "")
+
+    def test_csc_and_mcs_errors(self):
+        for name, command in (("csc_semantic", "csc Program.cs"), ("mcs_semantic", "mcs Program.cs")):
+            r = self.csc(name, command)
+            self.assertEqual([d.code for d in r.errors], ["S0101", "S0102"], name)
+            self.assertEqual(r.errors[0].title, "`StringBuilder` needs `using System.Text;`")
+            self.assertEqual(r.errors[1].title, "`total` does not exist here; did you mean `totl`?")
+            self.assertEqual(r.errors[0].file, "Program.cs")
+        mcs = self.csc("mcs_semantic", "mcs Program.cs")
+        self.assertNotIn("`", mcs.errors[0].message)                  # Mono's `quotes' are normalized
+        self.assertFalse(any("Compilation failed" in d.message for d in mcs.diagnostics))
+        syntax = self.csc("csc_syntax", "csc -nologo Program.cs")
+        self.assertEqual((syntax.errors[0].code, syntax.errors[0].line), ("S0201", 16))
+
+    def test_crashes_on_mono_and_dotnet(self):
+        for name, command, code in (("mono_crash", "mono --debug Crash.exe", 1), ("core_crash", "dotnet CrashCore.dll", 134)):
+            r = self.csc(name, command, code)
+            self.assertEqual(len(r.errors), 1, name)                   # Mono prints it twice: reported once
+            d = r.errors[0]
+            self.assertEqual((d.code, d.file, d.line), ("S0604", "Crash.cs", 8), name)
+            self.assertEqual(d.title, "the dictionary has no key 'kiwi'")
+            self.assertEqual(d.notes[0].message, "called from Crash.Main")
+            self.assertEqual(d.extra["function"], "Crash.Price")
+
+    def test_warnings(self):
+        r = self.csc("csc_warn", "csc -nologo -nullable:enable Warn.cs", code=0)
+        self.assertEqual([d.code for d in r.warnings], ["S0401", "S0407"])
+
+    def test_found_csc_is_used(self):
+        from ashcode.check import tools
+        with mock.patch.object(tools.shutil, "which", return_value=None), \
+                mock.patch.object(tools, "find_csc", return_value=r"C:\VS\Roslyn\csc.exe"):
+            self.assertEqual(tools.with_csc("csc /out:a.exe a.cs"), r'"C:\VS\Roslyn\csc.exe" /out:a.exe a.cs')
+            self.assertEqual(tools.with_csc("dotnet build"), "dotnet build")
+        self.assertTrue(tools.csc_is_legacy(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"))
+        self.assertFalse(tools.csc_is_legacy(r"C:\VS\MSBuild\Current\Bin\Roslyn\csc.exe"))
+
+    @unittest.skipUnless(shutil.which("mcs") or shutil.which("csc"), "neither csc nor mcs is installed")
+    def test_fixes_are_compiled_with_the_same_command(self):
+        compiler = "csc" if shutil.which("csc") else "mcs"
+        r = self.csc("csc_semantic" if compiler == "csc" else "mcs_semantic", f"{compiler} Program.cs", verify=True)
+        self.assertTrue(all(d.fix and d.fix.verified for d in r.errors), [(d.code, d.fix and d.fix.verify_note)
+                                                                          for d in r.errors])
+        program = self.root / "csc" / "Program.cs"
+        program.write_text(program.read_text().replace("builder.Append(item);", "builder.Append(item)"))
+        r = self.csc("csc_syntax", f"{compiler} Program.cs", verify=True)
+        self.assertTrue(r.errors[0].fix.verified, r.errors[0].fix.verify_note)   # errors it unmasks don't count
+        self.assertIn("builder.Append(item)\n", program.read_text())          # the user's file is untouched
+
+
 class SelfTestTests(Fixture):
     """The self-test with a scripted model: every step runs; builds run where the compilers exist."""
 

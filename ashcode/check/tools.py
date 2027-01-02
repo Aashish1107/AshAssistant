@@ -6,6 +6,7 @@ Installs go through MSYS2's pacman when GCC comes from MSYS2, else winget, apt o
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -108,11 +109,59 @@ def find(tool: str) -> Optional[str]:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def find_csc() -> Optional[str]:
+    """The C# compiler: csc on PATH; on Windows also Visual Studio's or the Build Tools' Roslyn csc.exe
+    (found with vswhere), then the .NET Framework's csc.exe (C# 5 only); Mono's mcs last."""
+    exe = shutil.which("csc")
+    if exe:
+        return exe
+    if IS_WINDOWS:
+        roots = [os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("ProgramFiles",
+                                                                                           r"C:\Program Files")]
+        vswhere = Path(roots[0]) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        if vswhere.is_file():
+            try:
+                out = subprocess.run([str(vswhere), "-latest", "-products", "*", "-find",
+                                      r"MSBuild\**\Bin\Roslyn\csc.exe"], capture_output=True, text=True, timeout=30)
+                hit = next((l.strip() for l in out.stdout.splitlines() if l.strip().lower().endswith("csc.exe")), "")
+                if hit and Path(hit).is_file():
+                    return hit
+            except (OSError, subprocess.SubprocessError):
+                pass
+        for base in roots:
+            for found in sorted(Path(base).glob(r"Microsoft Visual Studio/*/*/MSBuild/Current/Bin/Roslyn/csc.exe"),
+                                reverse=True):
+                return str(found)
+        windir = os.environ.get("WINDIR", r"C:\Windows")
+        for fw in ("Framework64", "Framework"):
+            legacy = Path(windir) / "Microsoft.NET" / fw / "v4.0.30319" / "csc.exe"
+            if legacy.is_file():
+                return str(legacy)
+    return shutil.which("mcs")
+
+
+def csc_is_legacy(path: str) -> bool:
+    """The .NET Framework's own csc.exe stops at C# 5 (no $"…", no =>, no ?.)."""
+    return "Microsoft.NET" in path.replace("/", "\\") and "Roslyn" not in path
+
+
+def with_csc(command: str) -> str:
+    """`csc …` with the compiler's full path when csc is not on PATH but AshCode found one."""
+    words = command.split(None, 1)
+    if not words or words[0].lower() not in ("csc", "csc.exe") or shutil.which("csc"):
+        return command
+    found = find_csc()
+    if not found or Path(found).name.lower().startswith("mcs"):
+        return command
+    return f'"{found}" ' + (words[1] if len(words) > 1 else "")
+
+
 def status() -> Dict[str, Optional[str]]:
-    names = ["g++", "cmake", "dotnet"] + [t for t, info in TOOLS.items()
+    names = ["g++", "cmake", "dotnet", "csc"] + [t for t, info in TOOLS.items()
                                  if not info.get("only") or info["only"] == sys.platform or
                                  (info["only"] == "linux" and sys.platform.startswith("linux"))]
-    return {n: find(n) for n in names}
+    return {n: (find_csc() if n == "csc" else find(n)) for n in names}
 
 
 def msys_env() -> Optional[Tuple[str, str]]:

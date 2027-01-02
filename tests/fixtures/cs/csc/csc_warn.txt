@@ -1,0 +1,2 @@
+Warn.cs(8,27): warning CS8602: Dereference of a possibly null reference.
+Warn.cs(6,13): warning CS0219: The variable 'unused' is assigned but its value is never used

@@ -20,7 +20,7 @@ from .gcc import DIAG, SAN, TERMINATE, display_path, exit_reason, is_project_fil
 from .model import Diagnostic, Report
 
 BUILD_TOOLS = {"cmake", "make", "gmake", "mingw32-make", "ninja", "msbuild", "ctest"}
-CS_BUILD = {"csc", "dotnet-format"}
+CS_BUILD = {"csc", "mcs", "gmcs", "dmcs", "dotnet-format"}
 CPP_COMPILERS = re.compile(r"^(?:x86_64-w64-mingw32-)?(?:g\+\+|c\+\+|gcc|cc|clang\+\+|clang)(?:-\d+)?$")
 CPP_FILE = re.compile(r"\.(?:cpp|cc|cxx|c\+\+|c|hpp|hh|hxx|h)\b")
 
@@ -56,6 +56,10 @@ def detect(command: str, output: str, cwd: Optional[Path] = None) -> Tuple[str, 
         if exe in CS_BUILD:
             lang = "csharp"
             phases.append("build")
+            continue
+        if exe == "mono" and len(words) > 1:                # a program built with mcs/csc, run on Mono
+            lang = "csharp"
+            phases.append("run")
             continue
         if exe == "msbuild" and dotnet.CS_FILE.search(output):
             lang = "csharp"

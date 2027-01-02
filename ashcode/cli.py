@@ -584,7 +584,8 @@ class App:
     # ---- commands --------------------------------------------------------
     def shell_shortcut(self, command: str, explicit: bool = False) -> None:
         before = self.ctx.cwd
-        code, output, new_cwd, timed_out = run_command(command, self.ctx.cwd, 600, self.ctx.shell)
+        from .check.tools import with_csc
+        code, output, new_cwd, timed_out = run_command(with_csc(command), self.ctx.cwd, 600, self.ctx.shell)
         if new_cwd:
             self.ctx.cwd = new_cwd
         moved = new_cwd is not None and Path(new_cwd) != Path(before)
@@ -1354,6 +1355,11 @@ class App:
     def classify(self, text: str) -> str:
         from . import shellmode
         cwd = self.ctx.cwd
+        words = text.strip().split()
+        if words and words[0].lower() in ("csc", "csc.exe"):
+            from .check.tools import find_csc
+            if find_csc():          # Visual Studio's csc, even outside a Developer Command Prompt
+                return "command"
         return shellmode.classify(text, exists=lambda p: (cwd / p).exists())
 
     def route_line(self, text: str, forced_message: bool = False) -> str:

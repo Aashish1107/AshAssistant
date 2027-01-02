@@ -168,6 +168,9 @@ def prepare(d: Diagnostic, ctx) -> None:
     if d.kind == "compile" and d.flag in ("CS0246", "CS0103") and quoted:
         name = re.sub(r"<.*$", "", quoted[0]).split(".")[-1]
         ns = NAMESPACES.get(name)
+        hint = re.search(r"missing '([\w.]+)' using directive", d.message)     # Mono's mcs names it
+        if hint:
+            ns = hint.group(1)
         if ns and text is not None and not _imported(text, ns) and not _implicit(ctx, ns):
             derive["ns"] = ns
         elif d.flag == "CS0103":

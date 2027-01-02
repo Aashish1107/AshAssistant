@@ -1,0 +1,4 @@
+Unhandled exception. System.Collections.Generic.KeyNotFoundException: The given key 'kiwi' was not present in the dictionary.
+   at System.Collections.Generic.Dictionary`2.get_Item(TKey key)
+   at Crash.Price(Dictionary`2 prices, String name) in {ROOT}/csc/Crash.cs:line 8
+   at Crash.Main(String[] args) in {ROOT}/csc/Crash.cs:line 14
