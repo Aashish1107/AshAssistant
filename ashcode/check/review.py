@@ -34,13 +34,32 @@ DEFAULTS: Dict[str, Any] = {
 
 def load_settings(root: Path, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     cfg = json.loads(json.dumps(DEFAULTS))
-    for source in (user or {}), _read(root / ".ash" / "check.json"):
+    for source in (user or {}), _rules_layer(root), _read(root / ".ash" / "check.json"):
         for k, v in source.items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
             else:
                 cfg[k] = v
     return cfg
+
+
+def _rules_layer(root: Path, language: str = "cpp") -> Dict[str, Any]:
+    """What the language's rules file header sets: the rule order and how many suggestions."""
+    try:
+        from ..config import ash_home
+        from ..rules import load
+        rs = load(language, root, ash_home())
+    except Exception:
+        return {}
+    if rs is None:
+        return {}
+    layer: Dict[str, Any] = {"rules_file": str(rs.path)}
+    if rs.header.get("max_suggestions"):
+        layer["max_suggestions"] = rs.setting("max_suggestions", 3)
+    order = [r for r in rs.priority if r in RULES]
+    if order:
+        layer["priority"] = order + [r for r in RULES if r not in order]
+    return layer
 
 
 def _read(path: Path) -> Dict[str, Any]:
@@ -611,7 +630,8 @@ def run_review(report: Report, ctx: Context, settings: Dict[str, Any], client: A
         key = (s.file, s.line, s.rule)
         if key not in best or (s.fix and not best[key].fix) or s.confidence > best[key].confidence:
             best[key] = s
-    ranked = sorted(best.values(), key=lambda s: (RULES.index(s.rule) if s.rule in RULES else 99, -s.confidence))
+    order = list(settings.get("priority") or RULES)
+    ranked = sorted(best.values(), key=lambda s: (order.index(s.rule) if s.rule in order else 99, -s.confidence))
     for s in ranked[: 8 if not all_findings else 40]:
         verify_suggestion(s, ctx)
     threshold = float(settings.get("min_confidence", 0.6))

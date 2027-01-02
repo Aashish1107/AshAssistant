@@ -46,6 +46,50 @@ colibri never runs `sudo`. If a GPU package is missing, it prints the exact comm
 
 > **Windows:** install [Python 3](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads). For a GPU build, colibri also uses MSYS2. Without it, colibri downloads a prebuilt engine that runs on the CPU and on Vulkan GPUs. On WSL, keep the models on the Linux disk (the default, `~/colibri-models`), not under `/mnt/c`.
 
+## Choose the model: local, Claude or OpenAI
+
+AshCode talks to one model at a time, and `/model` switches it mid-conversation (the conversation stays):
+
+| Provider | What you need | Your code |
+|---|---|---|
+| **Local AI** (default) | `ashcode setup` installs colibri and an open model | stays on this computer; free |
+| **Claude** (Anthropic API) | `ashcode connect claude`: browser sign-in with Anthropic's `ant` tool, or an API key from platform.claude.com | sent to Anthropic; billed per request |
+| **OpenAI API** | `ashcode connect openai`: an API key | sent to OpenAI; billed per request |
+| **Any OpenAI-compatible server** | `/connect server`: a URL (Ollama, LM Studio, vLLM, OpenRouter…) and a key if it needs one | wherever that server is |
+
+```bash
+ashcode connect claude            # ant auth login   # or an API key (kept in Windows Credential Manager)
+ashcode --provider claude         # start with Claude (the default model is claude-opus-5-6)
+ashcode --model claude-sonnet-5-6 # a model id picks its provider
+```
+
+Inside AshCode: `/model` (a menu of every model you can use, grouped by provider), `/model claude-haiku-5-5`, `/connect`, `/effort low|medium|high|xhigh|max` (how hard cloud models think: cost and speed), `/cost`.
+
+- **Keys** go into the system's credential store: Windows Credential Manager, the macOS Keychain or the Linux keyring; never into AshCode's files. `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` work too, and `ant auth login` needs no key at all. A project's `.ash/settings.json` can choose a provider, but cannot change where a key is sent.
+- **You always see it.** The first time you pick a cloud provider AshCode asks whether to send your code there. While one is in use, the footer shows ☁, the model and the running cost (an estimate from the usage each answer reports).
+- **Packages.** Claude and OpenAI use their official Python packages (`anthropic`, `openai`). AshCode installs them the first time you connect, into `~/.ashcode/pylib`, after asking. They need Python 3.10 or newer; the local AI does not need them.
+- **Claude specifics.** Adaptive thinking with the progress notes Claude writes between tool calls shown as it works; prompt caching (the rules and instructions are read at a tenth of the price after the first request or less); Anthropic's server-side compaction instead of AshCode's own summaries; server-side fallback when a safety classifier declines (AshCode says which model continued); a history that only grows, as Claude requires (when the folder or instructions change mid-conversation, AshCode appends a note rather than editing earlier turns). `claude-opus-5-6` and `claude-fable-5-2` need 30-day data retention on your Anthropic organization; use `claude-opus-5-5` under zero data retention.
+
+## Coding rules, per language, as Markdown
+
+The rules every model follows are plain Markdown files, given to the model with every request (in its instructions and in Ash-Check's reviews):
+
+```
+ashcode/rules/general.md     the rule order for every language: correct → no leaks → minimum overhead
+                             → no duplicate code → the language's guidelines → the project's style
+ashcode/rules/cpp.md         what that means in C++: RAII, copies, Core Guidelines, exceptions allowed,
+                             Google/LLVM naming only for projects without their own
+ashcode/rules/csharp.md      what that means in C#: using/IDisposable, async rules, allocations,
+                             .NET design guidelines, exceptions allowed, Microsoft naming only for
+                             projects without their own
+~/.ashcode/rules/<lang>.md   your version, for all projects
+.ash/rules/<lang>.md         a project's version (commit it to share it)
+```
+
+The first that exists wins. A project gets a language's rules when it has that language's files or its project file (`CMakeLists.txt`, `*.csproj`, `*.sln`). `/rules` shows which files are in use, `/rules edit cpp` (or `/rules edit c#`) copies the current one to your folder or the project's and opens it, and a new language is a new file (`python.md`, `rust.md`…) with `extensions:` and `markers:` in its header.
+
+**The rules check, instead of fine-tuning.** Fine-tuning every time the model changes is not possible for Claude (it cannot be fine-tuned through the API), slow and paid for OpenAI, and takes hours for a local model; and a model follows rules given in its instructions right away. So when you switch models, AshCode offers the **rules check**: 10 small reviews with known answers in the project's language, C++ or C# (a leak, needless copies or allocations, an O(n²) lookup, duplicated code, an off-by-one, a naming slip, guideline issues, a leak that must be reported before a naming slip, and two pieces of good code that should get no suggestions; the C# cases compile cleanly with .NET 8, and its analyzers warn only where a case expects a finding). It shows the score, the rules the model missed and how to make them clearer in the file, and the real cost (estimates: about $0.35 on Claude Opus 5.6, $0.16 on Sonnet 5.6, a cent on Haiku 5.5; free on the local AI). `/rules check` runs it any time; results are kept per model and rules version, and AshCode mentions when a rules file changed since the last check. For the local model, ashtrain can still fine-tune, with the same rules file and this check as its test.
+
 ## Which model? "The best free local model"
 
 AshCode needs a model that can **call tools**. AshAI only considers colibri models whose engine supports tool calling: GLM, DeepSeek V4, Kimi K3, MiMo, Qwen3.6 and Qwen3.8. Inkling and OLMoE are excluded because they have no tool calls. From those it takes the **most capable model that still runs at a usable speed for an agent on your PC**:
@@ -170,6 +214,9 @@ ashcode --base-url http://localhost:11434/v1 --model qwen3-coder   any OpenAI-co
 
 In a terminal, AshCode draws a live screen: the conversation scrolls above, and a bordered input box stays at the bottom with a status line under it (permission mode on the left; model and context use on the right). While AshCode works, an ember spinner shows the elapsed time and tokens so far.
 
+- **Commands without `!`.** A line that looks like a command (`dir`, `cd src`, `git status`, `cmake --build build`, `.\build\shop.exe`) runs in your shell (PowerShell on Windows); anything that reads like a sentence goes to AshCode. While you type, the box shows which: a shell-coloured border and a `PS>` prompt mean it will run. **Tab** flips the current line the other way. Words that are also English (make, find, type, start, code) run only with command-like arguments: `make clean` runs, "make the total round to cents" goes to AshCode. `cls` clears the screen; `"shell_detect": false` in settings turns the guessing off.
+- **Shell mode.** Type `!` and press Enter: every line now runs as a command until you type `!` Enter again, type `exit`, or press Esc on an empty line. `/` commands still work inside it. `!command` still runs one command from normal mode.
+- **Programs that need the keyboard.** Editors (`vim`, `nano`), `python` or `node` without a script, `ssh`, `gdb`, `less`, `git commit` without `-m` and other interactive programs get the whole window: AshCode steps aside and comes back when they exit. `!!command` does this for any command. AshCode does not see their screen, only that they ran and their exit code.
 - **Typing.** `/` opens a menu of commands with descriptions; `@` completes file paths; `↑ ↓` recall earlier prompts. End a line with `\` (or press Alt+Enter) for a new line. A big paste becomes `[Pasted text #1 +40 lines]` in the box and is sent in full.
 - **While it works.** Keep typing: Enter queues the message for when the current request finishes. **Esc** interrupts. **Shift+Tab** switches the permission mode (default → accept edits → plan). Ctrl+O shows or hides the model's thinking.
 - **Dialogs.** Permission requests are menus: arrows or `1`/`2`/`3`, Enter to confirm, Esc to refuse. Option 3 asks what to do instead. Edits show a numbered, shaded diff.
@@ -182,7 +229,7 @@ In a terminal, AshCode draws a live screen: the conversation scrolls above, and 
 
 **Your own commands:** put a Markdown prompt in `.ash/commands/<name>.md` (project) or `~/.ashcode/commands/<name>.md` (yours) and it becomes `/<name>`. `$ARGUMENTS` (or `$1`…`$9`) is replaced by what you type after it; an optional front matter sets `description:` and `argument-hint:`. Subfolders make `/folder:name`. Prompts in `.claude/commands/` are read too.
 
-**Shortcuts:** `!cmd` runs a command yourself and shares its output with AshCode; `#note` adds a note to ASH.md; `@file` attaches a file's contents.
+**Shortcuts:** commands you run are shared with AshCode (so "fix that" works after a failed build); `#note` adds a note to ASH.md; `@file` attaches a file's contents.
 
 `--plain` (or a non-terminal stdin/stdout) uses the simple line-by-line interface instead.
 
@@ -212,16 +259,21 @@ Inside AshCode, `!cmake --build build` is checked automatically; `/check`, `/rev
 
 - **Errors.** GCC, the linker, CMake, make/ninja and crashing programs (segfaults, Windows access violations, uncaught exceptions, asserts, AddressSanitizer, UBSan, LeakSanitizer, valgrind, Dr. Memory) become one report. Follow-on errors fold into their cause ("3 errors from 1 cause"), template errors point at your line instead of the library's, and common problems get an Ash code (C0101 missing include, C0201 missing `;`, L0402 undefined reference, R0610 leak...) with a plain title, the cause and the fix.
 - **Fixes, checked first.** A proposed fix is applied to a scratch copy and compiled with your project's own flags (from `compile_commands.json`) before it is shown as `✓ compiles`. `/fix N` applies it, shows the diff and rebuilds. For link errors AshCode searches the project: "declared in src/cart.h:4, but no .cpp defines it", or "src/tax.cpp is not in add_executable".
-- **Review, only when it matters.** After a build that passes, AshCode looks at the code you changed (git diff) and suggests at most 3 things, in this rule order: correct → no leaks → minimum overhead → no duplicate code → C++ Core Guidelines → the project's own naming. Naming follows what the project already does (Google style for new projects); exceptions are fine. clang-tidy and cppcheck are used when installed (AshCode offers to install them), plus its own checks: copies in loops and parameters, `reserve`, `std::endl` in loops, raw `new`/`malloc`, duplicated blocks, naming. With the local model running, AshCode first says what the code is for, then proposes better approaches; its edits are compiled before they are shown. Dismiss one with `/check ignore N` and it does not come back.
+- **Review, only when it matters.** After a build that passes, AshCode looks at the code you changed (git diff) and suggests at most 3 things, by the rules files above (`general.md` and `cpp.md`; the header of `cpp.md` sets the order and the number of suggestions): correct → no leaks → minimum overhead → no duplicate code → C++ Core Guidelines → the project's own naming. Naming follows what the project already does (Google style for new projects); exceptions are fine. clang-tidy and cppcheck are used when installed (AshCode offers to install them), plus its own checks: copies in loops and parameters, `reserve`, `std::endl` in loops, raw `new`/`malloc`, duplicated blocks, naming. With a model available (the local AI, or Claude/OpenAI once you agreed to send code there), AshCode first says what the code is for, then proposes better approaches; its edits are compiled before they are shown. Dismiss one with `/check ignore N` and it does not come back.
 
 A project can tune this in `.ash/check.json`, e.g. `{"max_suggestions": 5, "review": "ask"}`. Add `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` to your CMakeLists.txt so every fix can be verified and clang-tidy can read your flags.
 
 ## Settings
 
-`~/.ashcode/settings.json` (user), `.ash/settings.json` (project) and `.ash/settings.local.json` (personal). Environment variables `ASHCODE_BASE_URL`, `ASHCODE_MODEL`, `ASHCODE_API_KEY`. Main keys:
+`~/.ashcode/settings.json` (user), `.ash/settings.json` (project) and `.ash/settings.local.json` (personal). Environment variables `ASHCODE_PROVIDER`, `ASHCODE_BASE_URL`, `ASHCODE_MODEL`, `ASHCODE_API_KEY`. Main keys:
 
 ```json
 {
+  "provider": "local",
+  "providers": {"anthropic": {"model": "claude-opus-5-6"}, "openai": {"model": ""}},
+  "servers": {"ollama": {"base_url": "http://localhost:11434/v1", "model": "qwen3-coder"}},
+  "effort": "",
+  "prices": {"some-model": {"input": 1.0, "output": 4.0}},
   "base_url": "http://127.0.0.1:8000/v1",
   "model": "",
   "permission_mode": "default",

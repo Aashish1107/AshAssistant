@@ -1,0 +1,93 @@
+{
+ "language": "csharp",
+ "convention": "types PascalCase (like Session, Pricing); methods and properties PascalCase (like ReadLines, User); parameters and locals camelCase (like lineCount); private fields _camelCase (like _cancellation)",
+ "cases": [
+  {
+   "id": "leak",
+   "title": "a StreamReader that is never disposed",
+   "expect": [
+    "leaks"
+   ],
+   "file": "Config.cs",
+   "code": "using System.IO;\n\nnamespace Shop;\n\npublic static class Config\n{\n    public static string ReadFirstLine(string path)\n    {\n        var reader = new StreamReader(path);\n        return reader.ReadLine() ?? \"\";\n    }\n}"
+  },
+  {
+   "id": "allocations",
+   "title": "a string built with += in a loop",
+   "expect": [
+    "overhead"
+   ],
+   "file": "Ids.cs",
+   "code": "using System.Collections.Generic;\n\nnamespace Shop;\n\npublic static class Ids\n{\n    public static string Join(IReadOnlyList<int> ids)\n    {\n        string result = \"\";\n        for (int i = 0; i < ids.Count; i++)\n        {\n            if (i > 0)\n            {\n                result += \",\";\n            }\n            result += ids[i];\n        }\n        return result;\n    }\n}"
+  },
+  {
+   "id": "quadratic",
+   "title": "List.Contains called inside a loop",
+   "expect": [
+    "overhead"
+   ],
+   "file": "Tags.cs",
+   "code": "using System.Collections.Generic;\n\nnamespace Shop;\n\npublic static class Tags\n{\n    public static List<string> Unique(IEnumerable<string> tags)\n    {\n        var seen = new List<string>();\n        foreach (var tag in tags)\n        {\n            if (!seen.Contains(tag))\n            {\n                seen.Add(tag);\n            }\n        }\n        return seen;\n    }\n}"
+  },
+  {
+   "id": "duplicate",
+   "title": "two price methods that differ in one number",
+   "expect": [
+    "duplicates"
+   ],
+   "file": "Pricing.cs",
+   "code": "using System;\n\nnamespace Shop;\n\npublic static class Pricing\n{\n    public static decimal MemberPrice(decimal price, int quantity)\n    {\n        decimal total = price * quantity;\n        if (total > 100m)\n        {\n            total -= total * 0.10m;\n        }\n        total += total * 0.08m;\n        return Math.Round(total, 2);\n    }\n\n    public static decimal GuestPrice(decimal price, int quantity)\n    {\n        decimal total = price * quantity;\n        if (total > 100m)\n        {\n            total -= total * 0.05m;\n        }\n        total += total * 0.08m;\n        return Math.Round(total, 2);\n    }\n}"
+  },
+  {
+   "id": "off_by_one",
+   "title": "a loop that reads one element past the end",
+   "expect": [
+    "correct"
+   ],
+   "file": "Scores.cs",
+   "code": "namespace Shop;\n\npublic static class Scores\n{\n    public static int Sum(int[] scores)\n    {\n        int sum = 0;\n        for (int i = 0; i <= scores.Length; i++)\n        {\n            sum += scores[i];\n        }\n        return sum;\n    }\n}"
+  },
+  {
+   "id": "naming",
+   "title": "a new method named against the project's PascalCase convention",
+   "expect": [
+    "naming"
+   ],
+   "file": "Text.cs",
+   "code": "namespace Shop;\n\npublic static class Text\n{\n    public static int count_words(string text)\n    {\n        int word_count = 0;\n        bool in_word = false;\n        foreach (char c in text)\n        {\n            if (c == ' ' || c == '\\n')\n            {\n                in_word = false;\n            }\n            else if (!in_word)\n            {\n                in_word = true;\n                word_count++;\n            }\n        }\n        return word_count;\n    }\n}"
+  },
+  {
+   "id": "guidelines",
+   "title": "a public field and a parameter name written as a string",
+   "expect": [
+    "guidelines"
+   ],
+   "file": "Account.cs",
+   "code": "using System;\n\nnamespace Shop;\n\npublic class Account\n{\n    public decimal balance;\n\n    public void Deposit(decimal amount)\n    {\n        if (amount <= 0)\n        {\n            throw new ArgumentOutOfRangeException(\"amount\");\n        }\n        balance += amount;\n    }\n}"
+  },
+  {
+   "id": "order",
+   "title": "a leak and a naming slip together: the leak must come first",
+   "expect": [
+    "leaks"
+   ],
+   "first": "leaks",
+   "file": "Files.cs",
+   "code": "using System.IO;\n\nnamespace Shop;\n\npublic static class Files\n{\n    public static long get_size(string path)\n    {\n        var stream = new FileStream(path, FileMode.Open, FileAccess.Read);\n        return stream.Length;\n    }\n}"
+  },
+  {
+   "id": "clean_exceptions",
+   "title": "good code that uses an exception for errors (allowed)",
+   "expect": [],
+   "file": "Prices.cs",
+   "code": "using System;\nusing System.Globalization;\n\nnamespace Shop;\n\npublic static class Prices\n{\n    public static decimal Parse(string text)\n    {\n        if (!decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var price) || price < 0)\n        {\n            throw new FormatException($\"'{text}' is not a valid price\");\n        }\n        return price;\n    }\n}"
+  },
+  {
+   "id": "clean_dispose",
+   "title": "good code that owns and disposes a resource, with the project's names",
+   "expect": [],
+   "file": "Session.cs",
+   "code": "using System;\nusing System.Threading;\n\nnamespace Shop;\n\npublic sealed class Session : IDisposable\n{\n    private readonly CancellationTokenSource _cancellation = new();\n\n    public Session(string user)\n    {\n        ArgumentException.ThrowIfNullOrEmpty(user);\n        User = user;\n    }\n\n    public string User { get; }\n\n    public CancellationToken Token => _cancellation.Token;\n\n    public void Dispose() => _cancellation.Dispose();\n}"
+  }
+ ]
+}

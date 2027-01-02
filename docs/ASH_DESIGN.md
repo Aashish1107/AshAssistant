@@ -38,6 +38,16 @@ Training decisions (30 Dec 2026):
 | Extra tools | Offer to install | clang-tidy, clang-format, cppcheck, Dr. Memory (Windows) / valgrind (Linux): asked once per tool, installed with MSYS2 pacman or winget after you approve |
 | Training data for the checker | Recommended | Later phase: generated broken C++ programs compiled with your GCC; your own errors only when you `/rate` them |
 
+## Decisions (2 Jan 2027): choosing the model, and rules as Markdown
+
+| Question | Your answer | Effect |
+|---|---|---|
+| Which models | Let the user change the connected model, including Claude and OpenAI through their APIs | `/model` and `ashcode connect`: the local AI, Claude (Anthropic Messages API), OpenAI, or any OpenAI-compatible server; the conversation carries over |
+| Rules per language | A Markdown file per language, loaded into the model | `rules/general.md` + `rules/<lang>.md`, overridable per user and per project; in the instructions and Ash-Check's review on every request |
+| Fine-tune on every model change | Rules in the instructions plus a rules check instead (recommended) | Claude cannot be fine-tuned through its API; OpenAI jobs cost money and time; local takes hours. The 10-case rules check scores the new model against the rules and points at the rules it misses |
+| Where keys live | Windows Credential Manager (recommended) | Keychain on macOS, Secret Service on Linux, a 0600 file only where none exists; `ant auth login` for Claude needs no key |
+| Packages | Install the official packages on first connect (recommended) | `anthropic` and `openai`, into `~/.ashcode/pylib`, after asking; AshCode itself stays standard-library only |
+
 ## What is built
 
 | Component | Paper | Where | Verified |
@@ -59,6 +69,8 @@ Training decisions (30 Dec 2026):
 | Ash-mini: `ashai mini install/use/start/stop`, VRAM split (3 GB Ash-mini, the rest Ash-Core) | RLM | `ashai/mini.py` | a tiny Ash-mini served by colibri's qwen36 engine answered AshCode's `llm_batch`; the root model got none |
 | `ashtrain export`: LoRA merge, llama.cpp GGUF conversion, Q4_K_M, deploy | — | `ashtrain/export.py` | tiny Qwen3: sft → export → coli import → serve → answers |
 | Ash-Check: GCC/ld/CMake/make/ninja/runtime/sanitizer/valgrind/Dr. Memory parsing, cascades folded, 64 error codes with explanations, fixes compiled before they are shown, link-error search of the project, review of changed code by rule order (clang-tidy, cppcheck, own checks, duplicates, project naming, the model's intent and suggestions) | — | `ashcode/check/` | 16 tests on real GCC 13, CMake/Ninja, ASan/LSan/UBSan and valgrind output captured here; fixes verified with real g++; Dr. Memory and MinGW formats from their documented output, not yet run on Windows |
+| Model providers: Claude through the Anthropic Messages API (official `anthropic` package: streaming, adaptive thinking with progress updates, eager tool-input streaming with schema checks, prompt caching, server-side compaction and refusal fallback, append-only history with system-message notes, edited-history recovery), OpenAI (official `openai` package), any OpenAI-compatible server; `/model`, `/connect`, `/effort`, cost in the footer; keys in the OS credential store | — | `ashcode/providers/`, `credentials.py`, `agent.py` | 27 tests: message translation, capabilities, prices, key store, project-settings safety, the agent with a Claude-like client (history only grows, refusal, cut-off and malformed tool calls), the real Claude client against a stand-in Messages API (SSE) and the real OpenAI client against a stand-in server; driven in a pseudo-terminal with the stand-in Claude. Not run against the real Anthropic or OpenAI APIs (no keys here); Credential Manager code not yet run on Windows |
+| Rules files and the rules check: `rules/general.md`, `rules/cpp.md`, `rules/csharp.md`, overrides per user and project, in the instructions and Ash-Check's review; 10 cases each for C++ and C#, scored per model and rules version | — | `ashcode/rules/` | tests for loading, overrides, aliases, detection (incl. `*.csproj`), scoring and full checks with a scripted model; the C# cases compiled with .NET 8 and its recommended analyzers. The real score of any real model is still to be measured. Ash-Check's build-error parsing and review of changed code are still C++ only |
 | AshCode session screen: bordered input box, `/` and `@` menus, type-ahead queue, Esc to interrupt, Shift+Tab modes, permission menus, numbered diffs, Esc Esc rewind, custom commands; themes dark (black and red) and light (white, blue, cyan) | — | `ashcode/tui.py`, `theme.py`, `term.py`, `markdown.py` | 26 unit tests; driven in a pseudo-terminal against the scripted server in both themes (menus, streamed Markdown, an edit approved in the dialog and applied, mode switch, queued message, theme picker). Not yet run on Windows |
 
 Not yet measured: anything on your real model and PC. Run `ashbench` first, then

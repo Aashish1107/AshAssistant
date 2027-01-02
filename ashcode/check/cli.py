@@ -63,13 +63,20 @@ def run_live(args: List[str], cwd: Path, echo: Callable[[str], None] = lambda s:
 
 
 def model_client(config: Any) -> Optional[Any]:
-    """The local model, only if it is already running (Ash-Check never waits for it to start)."""
+    """The model AshCode is set to use (the local AI, Claude, OpenAI or a server), only if it answers
+    right away: Ash-Check never waits for a model to start, and works without one."""
     try:
-        from ..llm import ChatClient
-        client = ChatClient(config["base_url"], config.get("api_key", "local"), config.get("model", ""),
-                            timeout=float(config.get("request_timeout") or 600))
-        if not client.reachable(timeout=2):
+        from .. import providers
+        provider = providers.normalize(config.get("provider") or "local")
+        client = providers.make_client(config, provider)
+        if provider == "local" or getattr(client, "provider", "") == "server":
+            if not client.reachable(timeout=2):
+                return None
+        elif not client.reachable(timeout=8):
             return None
+        if getattr(client, "cloud", False) and getattr(client, "provider", "") in ("anthropic", "openai") \
+                and client.provider not in (config.get("cloud_ok") or []):
+            return None      # never send code to a cloud provider the user has not agreed to in AshCode
         client.resolve_model()
         return client
     except Exception:

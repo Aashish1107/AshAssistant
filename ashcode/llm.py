@@ -44,6 +44,7 @@ class ToolCall:
     id: str
     name: str
     arguments: str = ""          # raw JSON text, as the model wrote it
+    error: str = ""              # set when the input failed validation: answered with this, not run
 
     def parsed_arguments(self) -> Dict[str, Any]:
         return parse_arguments(self.arguments)
@@ -58,6 +59,13 @@ class AssistantTurn:
     usage: Dict[str, Any] = field(default_factory=dict)
     first_token_seconds: Optional[float] = None
     seconds: float = 0.0
+    # What a cloud provider adds: its own content blocks (Claude's thinking, compaction and
+    # fallback blocks, sent back unchanged), what the turn cost, and notes for the user.
+    provider_content: Optional[List[Dict[str, Any]]] = None
+    provider: str = ""
+    cost: Optional[float] = None
+    notices: List[str] = field(default_factory=list)
+    refusal: str = ""
 
     def to_message(self) -> Dict[str, Any]:
         message: Dict[str, Any] = {"role": "assistant", "content": self.content or ""}
@@ -67,6 +75,8 @@ class AssistantTurn:
                  "function": {"name": c.name, "arguments": c.arguments or "{}"}}
                 for c in self.tool_calls
             ]
+        if self.provider_content is not None and self.provider:
+            message[self.provider + "_content"] = self.provider_content
         return message
 
 
@@ -177,14 +187,51 @@ def _new_id() -> str:
 # The client
 # --------------------------------------------------------------------------
 
+def is_local_url(url: str) -> bool:
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local") or \
+        host.startswith("192.168.") or host.startswith("10.")
+
+
 class ChatClient:
+    provider = "local"          # local | server (any OpenAI-compatible URL) | openai | anthropic
+    append_only = False         # True: earlier messages must never change (Claude checks its history)
+    server_compaction = False   # True: the provider summarizes old context itself
+    prices: Optional[Dict[str, Any]] = None
+
     def __init__(self, base_url: str, api_key: str = "local", model: str = "",
-                 timeout: float = 3600):
+                 timeout: float = 3600, provider: str = ""):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key or "local"
         self.model = model
         self.timeout = timeout
         self._models_cache: Optional[List[Dict[str, Any]]] = None
+        if provider:
+            self.provider = provider
+
+    @property
+    def cloud(self) -> bool:
+        """The conversation leaves this computer."""
+        return not is_local_url(self.base_url)
+
+    def provider_label(self) -> str:
+        return "this computer" if not self.cloud else (self.base_url.split("//")[-1].split("/")[0])
+
+    def supports_system_messages(self) -> bool:
+        """System messages after the first one (many local chat templates reject them)."""
+        return False
+
+    def turn_cost(self, usage: Dict[str, Any]) -> Optional[float]:
+        """Dollars for one response, when the price of the model is known."""
+        if not self.prices:
+            return None
+        from .providers.prices import cost
+        details = usage.get("prompt_tokens_details") or {}
+        cached = int(details.get("cached_tokens") or 0)
+        prompt = int(usage.get("prompt_tokens") or 0)
+        return cost(self.model, {"input_tokens": max(0, prompt - cached), "cache_read_tokens": cached,
+                                 "output_tokens": int(usage.get("completion_tokens") or 0)}, self.prices)
 
     # ---- plumbing --------------------------------------------------------
     def _headers(self) -> Dict[str, str]:
@@ -280,45 +327,57 @@ class ChatClient:
         return 0
 
     # ---- chat ------------------------------------------------------------
-    def chat(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None,
-             options: Optional[Dict[str, Any]] = None,
-             on_event: Optional[EventCallback] = None) -> AssistantTurn:
-        """Stream one assistant turn. Events: ("text", str), ("reasoning", str),
-        ("tool", name), ("compaction", dict). Ctrl+C aborts the request."""
+    def _body(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]],
+              options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         body: Dict[str, Any] = {"model": self.resolve_model(), "messages": messages, "stream": True,
                                 "stream_options": {"include_usage": True}}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
         for key, value in (options or {}).items():
-            if value is not None:
+            if value is not None and key not in self.CLIENT_OPTIONS:
                 body[key] = value
+        return body
 
+    # options the agent passes that are for the client, not the server
+    CLIENT_OPTIONS = ("effort", "compaction")
+
+    def _events(self, body: Dict[str, Any], holder: Dict[str, Any]):
+        """One request: ("chunk", dict), ("json", dict) or ("keepalive", None) items."""
+        resp = self._request("POST", "/chat/completions", body)
+        holder["resp"] = resp
+        ctype = resp.headers.get("Content-Type", "")
+        if "text/event-stream" not in ctype:
+            yield ("json", json.loads(resp.read().decode("utf-8", "replace")))
+            return
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line or line.startswith(":"):
+                yield ("keepalive", None)
+                continue
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                yield ("chunk", json.loads(data))
+            except ValueError:
+                continue
+
+    def chat(self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None,
+             options: Optional[Dict[str, Any]] = None,
+             on_event: Optional[EventCallback] = None) -> AssistantTurn:
+        """Stream one assistant turn. Events: ("text", str), ("reasoning", str),
+        ("tool", name), ("compaction", dict). Ctrl+C aborts the request."""
+        body = self._body(messages, tools, options)
         events: "queue.Queue" = queue.Queue()
         holder: Dict[str, Any] = {}
 
         def reader() -> None:
             try:
-                resp = self._request("POST", "/chat/completions", body)
-                holder["resp"] = resp
-                ctype = resp.headers.get("Content-Type", "")
-                if "text/event-stream" not in ctype:
-                    events.put(("json", json.loads(resp.read().decode("utf-8", "replace"))))
-                else:
-                    for raw in resp:
-                        line = raw.decode("utf-8", "replace").strip()
-                        if not line or line.startswith(":"):
-                            events.put(("keepalive", None))
-                            continue
-                        if not line.startswith("data:"):
-                            continue
-                        data = line[5:].strip()
-                        if data == "[DONE]":
-                            break
-                        try:
-                            events.put(("chunk", json.loads(data)))
-                        except ValueError:
-                            continue
+                for item in self._events(body, holder):
+                    events.put(item)
                 events.put(("end", None))
             except LLMError as error:
                 events.put(("error", error))
@@ -422,6 +481,8 @@ class ChatClient:
         if partial:
             turn.tool_calls.extend(c for _, c in sorted(partial.items()) if c.name)
         turn.seconds = time.monotonic() - started
+        if turn.usage:
+            turn.cost = self.turn_cost(turn.usage)
         return turn
 
     def _absorb_full_response(self, payload: Dict[str, Any], turn: AssistantTurn,

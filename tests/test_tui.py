@@ -319,6 +319,154 @@ class TUITests(unittest.TestCase):
         self.assertIn("+ new", plain[2])
 
 
+class FolderDisplayTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = themes.current
+        themes.use(themes.Theme(name="dark", depth=0))
+        self.ui, self.out, self.patches = make_tui(cols=60)
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        themes.use(self.saved)
+
+    def test_folder_on_the_input_box_and_in_the_title(self):
+        where = {"cwd": "C:\\Users\\Aashi\\Stuff\\shop"}
+        self.ui.cwd_getter = lambda: where["cwd"]
+        self.ui.handle_key(Key("char", "x"))
+        frame = "".join(self.out)
+        self.assertIn("╭─ C:\\Users\\Aashi\\Stuff\\shop ─", strip_ansi(frame))
+        self.assertIn("\033]0;AshCode · shop\007", frame)
+        where["cwd"] = "C:\\Users\\Aashi\\Stuff\\shop\\src\\engine\\render\\backends\\vulkan"
+        self.out.clear()
+        self.ui.handle_key(Key("char", "y"))
+        frame = "".join(self.out)
+        top = next(l for l in strip_ansi(frame).split("\n") if "╭─" in l)
+        self.assertIn("…\\", top)                      # long paths keep their last folders
+        self.assertTrue(top.rstrip().endswith("╮"))
+        self.assertIn("vulkan", top)
+        self.assertIn("AshCode · vulkan", frame)
+
+    def test_fit_path(self):
+        self.assertEqual(tui_mod.fit_path("/home/a/b", 40), "/home/a/b")
+        self.assertEqual(tui_mod.fit_path("/home/aashi/projects/shop/src", 14), "…/shop/src")
+
+
+class ShellModeTests(unittest.TestCase):
+    KNOWN = {"git", "cmake", "python", "g++", "npm", "make", "find", "code", "sort", "start", "type"}
+
+    def classify(self, text):
+        from ashcode import shellmode
+        return shellmode.classify(text, lambda n: n if n in self.KNOWN else None, lambda p: p in ("cart.py", "."))
+
+    def test_classify(self):
+        commands = ["dir", "cd src", "ls -la", "git status", 'git commit -m "fix the bug in the cart"',
+                    "cmake --build build", "g++ main.cpp -o app", "./build/shop", "make clean", "make -j8",
+                    "find . -name x", "code .", "type cart.py", "Get-ChildItem -Recurse", "dir | findstr x",
+                    "mkdir engine && cd engine", "!anything"]
+        messages = ["make the total round to cents", "fix the failing test", "explain cart.py", "why is it slow?",
+                    "git push my changes to github please", "code a parser for the config file", "hello",
+                    "find where discounts are applied", "sort the list by price", "type the function name",
+                    "the build is broken", "write a long answer"]
+        for c in commands:
+            self.assertEqual(self.classify(c), "command", c)
+        for m in messages:
+            self.assertEqual(self.classify(m), "message", m)
+        self.assertEqual(self.classify("exit"), "exit")
+        self.assertEqual(self.classify("/help"), "slash")
+
+    def setUp(self):
+        self.saved = themes.current
+        themes.use(themes.Theme(name="dark", depth=0))
+        self.ui, self.out, self.patches = make_tui()
+        self.ui.classifier = self.classify
+        self.ui.shell_glyph = "PS>"
+        self.ui.commands = [("/help", "", "commands and keys")]
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        themes.use(self.saved)
+
+    def typed(self, text):
+        self.ui.handle_key(Key("char", text))
+
+    def test_commands_need_no_bang_and_tab_flips(self):
+        self.typed("git status")
+        self.assertIn("PS> runs as a command", strip_ansi(self.out[-1]))
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "!git status")
+        self.typed("git status")
+        self.ui.handle_key(Key("tab"))
+        self.assertIn("sends to AshCode", strip_ansi(self.out[-1]))
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "\x01git status")
+        self.typed("fix the failing test")
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "fix the failing test")
+
+    def test_sticky_shell_mode(self):
+        self.typed("!")
+        self.ui.handle_key(Key("enter"))
+        self.assertTrue(self.ui.shell_sticky)
+        self.assertTrue(self.ui._submitted.empty())
+        self.typed("hello there")                   # a sentence, but shell mode runs every line
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "!hello there")
+        self.typed("/help")                          # AshCode's own commands still work
+        self.ui.handle_key(Key("enter"))
+        self.assertEqual(self.ui._submitted.get_nowait(), "/help")
+        self.ui.handle_key(Key("esc"))               # Esc on an empty line leaves shell mode
+        self.assertFalse(self.ui.shell_sticky)
+
+
+class HandOverTests(unittest.TestCase):
+    def test_detects_programs_that_need_the_keyboard(self):
+        from ashcode.shellmode import is_interactive
+        for c in ["vim cart.py", "python", "py -3", "node", "ssh me@host", "git commit", "git rebase -i HEAD~2",
+                  "npm init", "docker run -it ubuntu", "powershell", "cmd /k", "sqlite3 shop.db", "less log.txt"]:
+            self.assertTrue(is_interactive(c), c)
+        for c in ["python main.py", "python -m pytest", 'git commit -m "x"', 'git commit -am "x"', "git log",
+                  "npm init -y", "cmake --build build", "powershell -Command dir", "cmd /c dir", "dir"]:
+            self.assertFalse(is_interactive(c), c)
+
+    def test_footer_says_it_opens_in_the_window(self):
+        saved = themes.current
+        themes.use(themes.Theme(name="dark", depth=0))
+        ui, out, patches = make_tui()
+        try:
+            from ashcode.shellmode import is_interactive
+            ui.classifier = lambda t: "command"
+            ui.interactive_check = is_interactive
+            ui.handle_key(Key("char", "python"))
+            self.assertIn("opens in this window", strip_ansi(out[-1]))
+            ui.editor.clear()
+            ui.handle_key(Key("char", "!!mytool --wizard"))
+            self.assertIn("opens in this window", strip_ansi(out[-1]))
+        finally:
+            for p in patches:
+                p.stop()
+            themes.use(saved)
+
+    def test_app_hands_over_and_tells_the_model(self):
+        from types import SimpleNamespace
+        from ashcode.cli import App
+        from ashcode.config import load_config
+        from ashcode.ui import QuietUI
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ASHCODE_HOME": tmp}):
+            app = App(load_config(cwd=Path(tmp)), SimpleNamespace(log_trajectory=None), QuietUI())
+            calls = []
+            with mock.patch("ashcode.tools.shell.run_interactive", side_effect=lambda c, cwd, sh: calls.append(c) or 0), \
+                    mock.patch("ashcode.ui.setup_console"):
+                self.assertTrue(app.run_user_command("vim notes.txt"))
+                self.assertTrue(app.run_user_command("!mytool --wizard"))      # from !!mytool
+            self.assertEqual(calls, ["vim notes.txt", "mytool --wizard"])
+            self.assertIn("interactively", app.pending_notes[0])
+            with mock.patch.object(app, "shell_shortcut") as captured:
+                app.run_user_command("git status")
+                captured.assert_called_once_with("git status")
+
+
 class CustomCommandTests(unittest.TestCase):
     def test_load_and_expand(self):
         from ashcode.cli import expand_command, load_custom_commands
