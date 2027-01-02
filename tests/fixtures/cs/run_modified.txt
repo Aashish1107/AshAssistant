@@ -1,0 +1,5 @@
+Unhandled exception. System.InvalidOperationException: Collection was modified; enumeration operation may not execute.
+   at System.Collections.Generic.List`1.Enumerator.MoveNextRare()
+   at Crash.Inventory.RemoveCheap() in {ROOT}/crash/Inventory.cs:line 14
+   at Program.<Main>$(String[] args) in {ROOT}/crash/Program.cs:line 9
+   at Program.<Main>(String[] args)

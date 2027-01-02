@@ -22,6 +22,7 @@ from .model import Diagnostic, Edit, Fix
 
 CPP_EXT = (".cpp", ".cc", ".cxx", ".c++", ".c")
 HDR_EXT = (".h", ".hh", ".hpp", ".hxx", ".ipp", ".inl")
+CS_PROJECT_EXT = (".cs", ".csproj", ".props", ".targets", ".sln")
 SKIP_DIRS = {".git", ".svn", ".hg", "node_modules", ".ash", "_deps", ".cache", ".vs", ".vscode", ".idea"}
 
 
@@ -43,9 +44,10 @@ class Context:
             found: List[Path] = []
             for folder, dirs, files in os.walk(self.root):
                 dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(("build", "cmake-build"))
+                           and not (d in ("bin", "obj") and any(f.endswith(".csproj") for f in files))
                            and not (Path(folder) / d / "CMakeCache.txt").exists()]
                 for name in files:
-                    if name.endswith(CPP_EXT + HDR_EXT) or name == "CMakeLists.txt":
+                    if name.endswith(CPP_EXT + HDR_EXT + CS_PROJECT_EXT) or name == "CMakeLists.txt":
                         found.append(Path(folder) / name)
                 if len(found) > 20000:
                     break

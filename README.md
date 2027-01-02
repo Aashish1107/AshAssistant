@@ -244,7 +244,7 @@ In a terminal, AshCode draws a live screen: the conversation scrolls above, and 
 
 ## Ash-Check: errors explained, fixes checked, code reviewed
 
-Run a build or a program through AshCode and it reads the result like a reviewer would. C++ with GCC and CMake is the first language; the design takes more languages as "packs".
+Run a build or a program through AshCode and it reads the result like a reviewer would. Two languages so far: C++ (GCC, CMake, make/ninja) and C# (`dotnet build`, `dotnet run`, `dotnet test`, MSBuild); more plug in as "packs".
 
 ```
 ashcode check -- cmake --build build        a failed build: each root error explained, with a fix
@@ -253,9 +253,15 @@ ashcode check --leaks -- ./build/shop       run under Dr. Memory (Windows) or va
 ashcode check --review --all                review the whole project now
 ashcode check --doctor                      which checkers are installed; offers to install the rest
 ashcode explain C0201                       the long explanation of an error code
+ashcode check -- dotnet test                C#: failing tests and crashes explained
+ashcode check --selftest --provider claude  try the model parts with Claude on sample code
 ```
 
-Inside AshCode, `!cmake --build build` is checked automatically; `/check`, `/review`, `/fix 2` and `/explain C0201` do the rest.
+Inside AshCode, `cmake --build build` or `dotnet build` is checked automatically; `/check`, `/review`, `/fix 2` and `/explain C0201` do the rest.
+
+**C#.** `dotnet build`, `dotnet run` and `dotnet test` get the same treatment: compiler errors (CS…) with plain titles and codes S01xx–S06xx (`ashcode explain S0101`), NuGet and SDK problems, unhandled exceptions and stack overflows pointed at your line (not the framework's), and failing tests with expected and actual values. Fixes (a missing `using`, a typo, a `;`, `async`, `await`) are built on a scratch copy of the project before they are shown; your folder is never touched. After a build that passes, the changed code is reviewed by `rules/csharp.md`: the .NET analyzers' warnings, AshCode's own checks (strings built with `+=` in loops, `List.Contains` in loops, undisposed streams, `.Result`, `async void`, `throw ex;`, `double` for money…), duplicated code, the project's naming (Microsoft's for new projects), and the model's suggestions, whose edits are built first.
+
+**Trying a model before relying on it.** `ashcode check --selftest --provider claude` runs Ash-Check's model parts with Claude on AshCode's own sample code (not yours): the rules check for C++ and C#, a crash and a build error explained, and changed code reviewed in both languages. It shows the estimated cost and asks first (about $0.85 on Claude Opus 5.6, estimated), then saves a report to `~/.ashcode/selftest-*.json`.
 
 - **Errors.** GCC, the linker, CMake, make/ninja and crashing programs (segfaults, Windows access violations, uncaught exceptions, asserts, AddressSanitizer, UBSan, LeakSanitizer, valgrind, Dr. Memory) become one report. Follow-on errors fold into their cause ("3 errors from 1 cause"), template errors point at your line instead of the library's, and common problems get an Ash code (C0101 missing include, C0201 missing `;`, L0402 undefined reference, R0610 leak...) with a plain title, the cause and the fix.
 - **Fixes, checked first.** A proposed fix is applied to a scratch copy and compiled with your project's own flags (from `compile_commands.json`) before it is shown as `✓ compiles`. `/fix N` applies it, shows the diff and rebuilds. For link errors AshCode searches the project: "declared in src/cart.h:4, but no .cpp defines it", or "src/tax.cpp is not in add_executable".

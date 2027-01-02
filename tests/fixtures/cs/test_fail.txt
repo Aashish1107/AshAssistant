@@ -1,0 +1,33 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Shop.Tests -> {ROOT}/tests/bin/Debug/net8.0/Shop.Tests.dll
+Test run for {ROOT}/tests/bin/Debug/net8.0/Shop.Tests.dll (.NETCoreApp,Version=v8.0)
+Microsoft (R) Test Execution Command Line Tool Version 17.8.1 (x64)
+Copyright (c) Microsoft Corporation.  All rights reserved.
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.47]     Shop.Tests.PriceTests.Parse_reads_numbers [FAIL]
+[xUnit.net 00:00:00.48]     Shop.Tests.PriceTests.Total_is_rounded_to_cents [FAIL]
+  Failed Shop.Tests.PriceTests.Parse_reads_numbers [3 ms]
+  Error Message:
+   System.FormatException : The input string '12a' was not in a correct format.
+  Stack Trace:
+     at System.Number.ThrowFormatException[TChar](ReadOnlySpan`1 value)
+   at System.Int32.Parse(String s)
+   at Shop.Tests.Prices.Parse(String text) in {ROOT}/tests/UnitTest1.cs:line 6
+   at Shop.Tests.PriceTests.Parse_reads_numbers() in {ROOT}/tests/UnitTest1.cs:line 20
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+  Failed Shop.Tests.PriceTests.Total_is_rounded_to_cents [4 ms]
+  Error Message:
+   Assert.Equal() Failure
+Expected: 0.29999999999999999
+Actual:   0.30000000000000004
+  Stack Trace:
+     at Shop.Tests.PriceTests.Total_is_rounded_to_cents() in {ROOT}/tests/UnitTest1.cs:line 14
+   at System.RuntimeMethodHandle.InvokeMethod(Object target, Void** arguments, Signature sig, Boolean isConstructor)
+   at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)
+
+Failed!  - Failed:     2, Passed:     1, Skipped:     0, Total:     3, Duration: 6 ms - Shop.Tests.dll (net8.0)
+VSTEST_ARTIFACTS_DIRECTORY environment variable was not found, falling back to a user-private temporary directory. This is most likely caused by an outdated Microsoft.NET.Test.Sdk package reference in the test project.

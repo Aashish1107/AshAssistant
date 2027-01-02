@@ -1,7 +1,8 @@
 """From a finished command to a report: which language, what went wrong, what to change.
 
-Language packs decide whether a command belongs to them (from the command and its output).
-The C++ pack (GCC, CMake, make/ninja, running the program) is the first; others plug in here.
+Language packs decide whether a command belongs to them (from the command and its output):
+C++ (GCC, CMake, make/ninja, running the program) and C# (dotnet build/run/test, MSBuild, csc,
+running the program; ashcode/check/dotnet.py).
 """
 
 from __future__ import annotations
@@ -13,12 +14,13 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from . import catalog
+from . import catalog, dotnet
 from .fixes import Context, prepare, propose
 from .gcc import DIAG, SAN, TERMINATE, display_path, exit_reason, is_project_file, parse_all
 from .model import Diagnostic, Report
 
 BUILD_TOOLS = {"cmake", "make", "gmake", "mingw32-make", "ninja", "msbuild", "ctest"}
+CS_BUILD = {"csc", "dotnet-format"}
 CPP_COMPILERS = re.compile(r"^(?:x86_64-w64-mingw32-)?(?:g\+\+|c\+\+|gcc|cc|clang\+\+|clang)(?:-\d+)?$")
 CPP_FILE = re.compile(r"\.(?:cpp|cc|cxx|c\+\+|c|hpp|hh|hxx|h)\b")
 
@@ -45,6 +47,20 @@ def detect(command: str, output: str, cwd: Optional[Path] = None) -> Tuple[str, 
         if not words:
             continue
         exe = _exe(words[0])
+        if exe == "dotnet":
+            cs_phase = dotnet.dotnet_phase(words)
+            if cs_phase:
+                lang = "csharp"
+                phases += ["build", "run"] if cs_phase == "build+run" else [cs_phase]
+            continue
+        if exe in CS_BUILD:
+            lang = "csharp"
+            phases.append("build")
+            continue
+        if exe == "msbuild" and dotnet.CS_FILE.search(output):
+            lang = "csharp"
+            phases.append("build")
+            continue
         if exe == "cmake":
             lang = "cpp"
             phases.append("build" if "--build" in words else "configure")
@@ -61,6 +77,11 @@ def detect(command: str, output: str, cwd: Optional[Path] = None) -> Tuple[str, 
             phases.append("run")
         elif exe in ("valgrind", "drmemory", "gdb"):
             phases.append("run")
+    if not lang and dotnet.looks_like_output(output):
+        lang = "csharp"
+    elif not lang and "run" in phases and cwd is not None and not _cpp_project(cwd) and \
+            dotnet.is_csharp_project(cwd):
+        lang = "csharp"
     if not lang:
         lines = output.splitlines()
         if any(DIAG.match(l) and CPP_FILE.search(l.split(":")[0] + ".") for l in lines[:4000]) or \
@@ -77,18 +98,28 @@ def detect(command: str, output: str, cwd: Optional[Path] = None) -> Tuple[str, 
     return lang, phases[-1]
 
 
+def _has_cpp(folder: Path) -> bool:
+    if (folder / "CMakeLists.txt").exists():
+        return True
+    return any(next(folder.glob(p), None) is not None
+               for p in ("*.cpp", "*.cc", "*.cxx", "src/*.cpp", "src/*.cc", "*/*.cpp"))
+
+
 def _cpp_project(cwd: Path) -> bool:
     """A folder (or its project root) that holds C/C++ sources or a CMakeLists.txt."""
-    for folder in {cwd, find_root(cwd)}:
-        if (folder / "CMakeLists.txt").exists():
-            return True
-        for pattern in ("*.cpp", "*.cc", "*.cxx", "src/*.cpp", "src/*.cc", "*/*.cpp"):
-            if next(folder.glob(pattern), None) is not None:
-                return True
-    return False
+    return any(_has_cpp(folder) for folder in {cwd, find_root(cwd)})
+
+
+def project_language(root: Path) -> str:
+    """cpp or csharp, for a review with no command to go by."""
+    if _cpp_project(root):
+        return "cpp"
+    return "csharp" if dotnet.is_csharp_project(root) else "cpp"
 
 
 def find_root(cwd: Path) -> Path:
+    if not _has_cpp(cwd) and any(next(cwd.glob(p), None) is not None for p in dotnet.PROJECT_GLOBS):
+        return dotnet.find_root(cwd)
     for folder in [cwd, *cwd.parents]:
         if (folder / ".git").exists() or (folder / ".ash").is_dir():
             return folder
@@ -132,8 +163,11 @@ def group(diags: List[Diagnostic]) -> List[Diagnostic]:
 def analyze(command: str, output: str, exit_code: int, cwd: Path, root: Optional[Path] = None,
             fix: bool = True, verify: bool = True) -> Report:
     cwd = Path(cwd)
-    root = Path(root) if root else find_root(cwd)
     lang, phase = detect(command, output, cwd)
+    if lang == "csharp":
+        return dotnet.analyze(command, output, exit_code, cwd, root or dotnet.find_root(cwd), phase or "build",
+                              fix=fix, verify_fixes=verify)
+    root = Path(root) if root else find_root(cwd)
     report = Report(command=command, exit_code=exit_code, language=lang, phase=phase, cwd=str(cwd))
     if not lang:
         return report

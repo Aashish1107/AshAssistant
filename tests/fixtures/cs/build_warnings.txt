@@ -1,0 +1,30 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+{ROOT}/warn/Program.cs(21,16): warning CS8602: Dereference of a possibly null reference. [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(26,9): warning CS4014: Because this call is not awaited, execution of the current method continues before the call is completed. Consider applying the 'await' operator to the result of the call. [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(43,13): warning CS0219: The variable 'unused' is assigned but its value is never used [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(7,19): warning CS8618: Non-nullable field 'name' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(7,19): warning CA1051: Do not declare visible instance fields (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1051) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(12,13): warning CA1854: Prefer a 'TryGetValue' call over a Dictionary indexer access guarded by a 'ContainsKey' check to avoid double lookup (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1854) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(37,13): warning CA1829: Use the "Count" property instead of Enumerable.Count() (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1829) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(19,19): warning CA1822: Member 'Describe' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(30,19): warning CA1822: Member 'Report' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(24,23): warning CA1822: Member 'SaveAsync' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822) [{ROOT}/warn/Warn.csproj]
+  Warn -> {ROOT}/warn/bin/Debug/net8.0/Warn.dll
+
+Build succeeded.
+
+{ROOT}/warn/Program.cs(21,16): warning CS8602: Dereference of a possibly null reference. [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(26,9): warning CS4014: Because this call is not awaited, execution of the current method continues before the call is completed. Consider applying the 'await' operator to the result of the call. [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(43,13): warning CS0219: The variable 'unused' is assigned but its value is never used [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(7,19): warning CS8618: Non-nullable field 'name' must contain a non-null value when exiting constructor. Consider declaring the field as nullable. [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(7,19): warning CA1051: Do not declare visible instance fields (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1051) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(12,13): warning CA1854: Prefer a 'TryGetValue' call over a Dictionary indexer access guarded by a 'ContainsKey' check to avoid double lookup (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1854) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(37,13): warning CA1829: Use the "Count" property instead of Enumerable.Count() (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1829) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(19,19): warning CA1822: Member 'Describe' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(30,19): warning CA1822: Member 'Report' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822) [{ROOT}/warn/Warn.csproj]
+{ROOT}/warn/Program.cs(24,23): warning CA1822: Member 'SaveAsync' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822) [{ROOT}/warn/Warn.csproj]
+    10 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:03.54

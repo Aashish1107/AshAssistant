@@ -1,0 +1,11 @@
+  Determining projects to restore...
+{ROOT}/nuget/Pkg.csproj : error NU1101: Unable to find package Newtonsofft.Json. No packages exist with this id in source(s): nuget.org
+  Failed to restore {ROOT}/nuget/Pkg.csproj (in 1.09 sec).
+
+Build FAILED.
+
+{ROOT}/nuget/Pkg.csproj : error NU1101: Unable to find package Newtonsofft.Json. No packages exist with this id in source(s): nuget.org
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:01.89

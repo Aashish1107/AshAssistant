@@ -1,0 +1,4 @@
+Unhandled exception. System.InvalidOperationException: the inventory file is locked
+   at Crash.Inventory.LoadAsync() in {ROOT}/crash/Inventory.cs:line 29
+   at Program.<Main>$(String[] args) in {ROOT}/crash/Program.cs:line 14
+   at Program.<Main>(String[] args)

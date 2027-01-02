@@ -32,9 +32,9 @@ DEFAULTS: Dict[str, Any] = {
 }
 
 
-def load_settings(root: Path, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def load_settings(root: Path, user: Optional[Dict[str, Any]] = None, language: str = "cpp") -> Dict[str, Any]:
     cfg = json.loads(json.dumps(DEFAULTS))
-    for source in (user or {}), _rules_layer(root), _read(root / ".ash" / "check.json"):
+    for source in (user or {}), _rules_layer(root, language), _read(root / ".ash" / "check.json"):
         for k, v in source.items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)
@@ -93,10 +93,9 @@ def save_state(root: Path, state: Dict[str, Any]) -> None:
         pass
 
 
-def changed_lines(ctx: Context) -> Optional[Dict[str, Set[int]]]:
-    """Changed C++ lines per file (relative paths). None: no way to tell (no git, no earlier check)."""
+def changed_lines(ctx: Context, exts: Tuple[str, ...] = CPP_EXT + HDR_EXT) -> Optional[Dict[str, Set[int]]]:
+    """Changed source lines per file (relative paths). None: no way to tell (no git, no earlier check)."""
     root = ctx.root
-    exts = CPP_EXT + HDR_EXT
     if (root / ".git").exists():
         changes: Dict[str, Set[int]] = defaultdict(set)
         try:
@@ -127,13 +126,14 @@ def changed_lines(ctx: Context) -> Optional[Dict[str, Set[int]]]:
             return None
         return dict(changes)
     state = load_state(root)
-    old = state.get("hashes")
+    key = "hashes" if exts == CPP_EXT + HDR_EXT else "hashes" + "".join(exts)
+    old = state.get(key)
     new: Dict[str, str] = {}
     for p in ctx.project_files():
         if p.suffix in exts:
             text = ctx.text(p) or ""
             new[ctx.rel(p)] = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()
-    state["hashes"] = new
+    state[key] = new
     save_state(root, state)
     if old is None:
         return None
@@ -554,6 +554,10 @@ def verify_suggestion(s: Suggestion, ctx: Context) -> None:
 def run_review(report: Report, ctx: Context, settings: Dict[str, Any], client: Any = None, all_findings: bool = False,
                explicit: bool = False, ask: Optional[Callable[[str], bool]] = None,
                out: Optional[Callable[[str], None]] = None) -> Report:
+    if report.language == "csharp":
+        from . import cs_review
+        return cs_review.run(report, ctx, settings, client=client, all_findings=all_findings, explicit=explicit,
+                             out=out)
     out = out or (lambda *_: None)
     focus = changed_lines(ctx)
     if focus is None:
@@ -612,6 +616,15 @@ def run_review(report: Report, ctx: Context, settings: Dict[str, Any], client: A
             found = extra + found
         except Exception as error:   # the model is optional
             report.notes.append(f"review: the model did not answer ({type(error).__name__})")
+    return finish(report, ctx, settings, found, focus, all_findings, report_conv,
+                  verify_one=lambda s: verify_suggestion(s, ctx))
+
+
+def finish(report: Report, ctx: Context, settings: Dict[str, Any], found: List[Suggestion],
+           focus: Dict[str, Set[int]], all_findings: bool, convention: str,
+           verify_one: Callable[[Suggestion], None]) -> Report:
+    """Every language's last step: one finding per place and rule, ignored ones out, the rule order,
+    fixes checked, and only what clears the bar (at most max_suggestions)."""
     # the same place and rule once; what was already reported as a warning is not repeated
     shown = {(d.where[0], d.where[1]) for d in report.diagnostics}
     state = load_state(ctx.root)
@@ -630,16 +643,23 @@ def run_review(report: Report, ctx: Context, settings: Dict[str, Any], client: A
         key = (s.file, s.line, s.rule)
         if key not in best or (s.fix and not best[key].fix) or s.confidence > best[key].confidence:
             best[key] = s
+    # the model and Ash's own checks often see the same problem a line or two apart: keep the one with an edit
+    with_edit = [s for s in best.values() if s.source == "model" and s.fix]
+    for key, s in list(best.items()):
+        if s.source != "model" and not s.fix and any(m.rule == s.rule and m.file == s.file and
+                                                     abs(m.line - s.line) <= 3 for m in with_edit):
+            del best[key]
     order = list(settings.get("priority") or RULES)
     ranked = sorted(best.values(), key=lambda s: (order.index(s.rule) if s.rule in order else 99, -s.confidence))
-    for s in ranked[: 8 if not all_findings else 40]:
-        verify_suggestion(s, ctx)
     threshold = float(settings.get("min_confidence", 0.6))
+    for s in ranked[: 8 if not all_findings else 40]:
+        if s.confidence >= threshold or all_findings:
+            verify_one(s)
     keep = [s for s in ranked if s.confidence >= threshold or all_findings]
     limit = 100 if all_findings else int(settings.get("max_suggestions", 3))
     report.suggestions = keep[:limit]
     report.hidden_suggestions = max(0, len(keep) - limit) + (len(ranked) - len(keep))
-    report.convention = report_conv
+    report.convention = convention
     return report
 
 

@@ -109,7 +109,7 @@ def find(tool: str) -> Optional[str]:
 
 
 def status() -> Dict[str, Optional[str]]:
-    names = ["g++", "cmake"] + [t for t, info in TOOLS.items()
+    names = ["g++", "cmake", "dotnet"] + [t for t, info in TOOLS.items()
                                  if not info.get("only") or info["only"] == sys.platform or
                                  (info["only"] == "linux" and sys.platform.startswith("linux"))]
     return {n: find(n) for n in names}

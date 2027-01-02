@@ -1,7 +1,8 @@
-"""Ash-Check's C++ error catalog: a code, a plain title, the cause and the fix for common problems.
+"""Ash-Check's error catalog: a code, a plain title, the cause and the fix for common problems.
 
-Codes: C01xx names, C02xx syntax, C03xx types and calls, L04xx linking, B05xx CMake,
-R06xx running programs, W07xx warnings. `ashcode explain C0201` prints the long text.
+C++: C01xx names, C02xx syntax, C03xx types and calls, L04xx linking, B05xx CMake,
+R06xx running programs, W07xx warnings. C#: S01xx-S06xx (catalog_cs.py).
+`ashcode explain C0201` (or S0101) prints the long text.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ class Entry:
     needs: tuple = ()                 # derived values that must exist (e.g. "header", "suggest")
     context: str = ""                 # regex that must match the diagnostic's context too
     regex: Optional["re.Pattern[str]"] = field(default=None, repr=False)
+    lang: str = "cpp"                 # the language pack the entry belongs to (cpp, csharp)
 
 
 E = Entry
@@ -425,6 +427,9 @@ CATALOG: List[Entry] = [
       "", flags=("-Wanalyzer-malloc-leak", "-Wanalyzer-double-free", "-Wanalyzer-use-after-free"), rule="leaks"),
 ]
 
+from .catalog_cs import ENTRIES as _CS_ENTRIES  # noqa: E402  (C#: codes S01xx-S06xx)
+
+CATALOG.extend(_CS_ENTRIES)
 for _e in CATALOG:
     _e.regex = re.compile(_e.pattern)
 BY_CODE = {e.code: e for e in CATALOG}
@@ -436,7 +441,8 @@ class _Safe(dict):
 
 
 def _derived(d: Diagnostic, groups: Dict[str, Any]) -> Dict[str, Any]:
-    v: Dict[str, Any] = {k: (x or "") for k, x in groups.items()}
+    v: Dict[str, Any] = dict(d.extra.get("derive") or {})       # values a language pack worked out
+    v.update({k: (x or "") for k, x in groups.items() if x or k not in v})
     f, l, c = d.where
     v.update(file=f or "the file", line=l, message=d.message, program=d.extra.get("program", "<program>"))
     for note in d.notes:
@@ -511,7 +517,10 @@ def _derived(d: Diagnostic, groups: Dict[str, Any]) -> Dict[str, Any]:
 def match(d: Diagnostic) -> Optional[Entry]:
     """The catalog entry for a diagnostic; fills code, title, why, help and rule."""
     msg = d.message
+    lang = d.extra.get("lang", "cpp")
     for e in CATALOG:
+        if e.lang != lang:
+            continue
         if d.kind not in e.kinds and not (d.kind == "lint" and "compile" in e.kinds):
             continue
         if e.flags and d.flag not in e.flags:

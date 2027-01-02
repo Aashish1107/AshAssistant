@@ -610,11 +610,11 @@ class App:
         self.pending_notes.append(f"I ran `{command}` myself (exit code {code}). Output:\n```\n{shown}\n```")
 
     # ---- Ash-Check --------------------------------------------------------
-    def check_settings(self):
+    def check_settings(self, language: str = ""):
         from .check import review
-        from .check.analyze import find_root
+        from .check.analyze import find_root, project_language
         root = find_root(self.ctx.cwd)
-        return root, review.load_settings(root, self.config.get("check") or {})
+        return root, review.load_settings(root, self.config.get("check") or {}, language or project_language(root))
 
     def check_output(self, command: str, output: str, code: int, explicit: bool = False):
         """Ash-Check's report for a command the user ran; None when it is not a build or program it knows."""
@@ -624,9 +624,10 @@ class App:
             from .check.fixes import Context
         except Exception:
             return None
-        root, settings = self.check_settings()
+        root, _ = self.check_settings()
         with self.ui.working("Checking"):
             report = analyze(command, output, code, self.ctx.cwd, root)
+        root, settings = self.check_settings(report.language)
         if not report.language and not explicit:
             return None
         client = self.client if self.agent else None
@@ -640,7 +641,7 @@ class App:
                 raise
             except Exception:
                 pass
-        if report.language == "cpp" and report.phase in ("build", "build+run") and not report.failed and \
+        if report.language in ("cpp", "csharp") and report.phase in ("build", "build+run") and not report.failed and \
                 settings.get("review", "auto") == "auto":
             with self.ui.working("Reviewing"):
                 review.run_review(report, ctx, settings, client=client, ask=self.ui.confirm, out=self.ui.info)
@@ -709,7 +710,7 @@ class App:
             return
         command = rest.strip() or self.last_check_command
         if not command:
-            self.ui.error("  /check <build or run command>, e.g. /check cmake --build build")
+            self.ui.error("  /check <build or run command>, e.g. /check cmake --build build or /check dotnet build")
             return
         with self.ui.working("Running " + command[:40]):
             self.shell_shortcut(command, explicit=True)
@@ -723,8 +724,10 @@ class App:
         from .check import review
         from .check.fixes import Context
         from .check.model import Report
-        root, settings = self.check_settings()
-        report = Report(command=self.last_check_command, exit_code=0, language="cpp", phase="build",
+        from .check.analyze import find_root, project_language
+        language = project_language(find_root(self.ctx.cwd))
+        root, settings = self.check_settings(language)
+        report = Report(command=self.last_check_command, exit_code=0, language=language, phase="build",
                         cwd=str(self.ctx.cwd))
         with self.ui.working("Reviewing"):
             review.run_review(report, Context(root, self.ctx.cwd, self.last_check_command), settings,

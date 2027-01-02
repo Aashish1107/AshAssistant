@@ -1,0 +1,27 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+{ROOT}/shop/src/Cart.cs(14,27): error CS0246: The type or namespace name 'StringBuilder' could not be found (are you missing a using directive or an assembly reference?) [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(19,33): error CS1061: '(string Name, double Price)' does not contain a definition for 'Nmae' and no accessible extension method 'Nmae' accepting a first argument of type '(string Name, double Price)' could be found (are you missing a using directive or an assembly reference?) [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(21,21): error CS0266: Cannot implicitly convert type 'double' to 'int'. An explicit conversion exists (are you missing a cast?) [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(22,16): error CS0103: The name 'totl' does not exist in the current context [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(25,28): warning CS1998: This async method lacks 'await' operators and will run synchronously. Consider using the 'await' operator to await non-blocking API calls, or 'await Task.Run(...)' to do CPU-bound work on a background thread. [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(32,9): error CS4032: The 'await' operator can only be used within an async method. Consider marking this method with the 'async' modifier and changing its return type to 'Task<Task<string>>'. [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(33,16): error CS0029: Cannot implicitly convert type 'string' to 'System.Threading.Tasks.Task<string>' [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(40,16): error CS0165: Use of unassigned local variable 'result' [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(43,16): error CS0161: 'Cart.Missing(int)': not all code paths return a value [{ROOT}/shop/Shop.csproj]
+
+Build FAILED.
+
+{ROOT}/shop/src/Cart.cs(25,28): warning CS1998: This async method lacks 'await' operators and will run synchronously. Consider using the 'await' operator to await non-blocking API calls, or 'await Task.Run(...)' to do CPU-bound work on a background thread. [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(14,27): error CS0246: The type or namespace name 'StringBuilder' could not be found (are you missing a using directive or an assembly reference?) [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(19,33): error CS1061: '(string Name, double Price)' does not contain a definition for 'Nmae' and no accessible extension method 'Nmae' accepting a first argument of type '(string Name, double Price)' could be found (are you missing a using directive or an assembly reference?) [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(21,21): error CS0266: Cannot implicitly convert type 'double' to 'int'. An explicit conversion exists (are you missing a cast?) [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(22,16): error CS0103: The name 'totl' does not exist in the current context [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(32,9): error CS4032: The 'await' operator can only be used within an async method. Consider marking this method with the 'async' modifier and changing its return type to 'Task<Task<string>>'. [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(33,16): error CS0029: Cannot implicitly convert type 'string' to 'System.Threading.Tasks.Task<string>' [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(40,16): error CS0165: Use of unassigned local variable 'result' [{ROOT}/shop/Shop.csproj]
+{ROOT}/shop/src/Cart.cs(43,16): error CS0161: 'Cart.Missing(int)': not all code paths return a value [{ROOT}/shop/Shop.csproj]
+    1 Warning(s)
+    8 Error(s)
+
+Time Elapsed 00:00:02.91

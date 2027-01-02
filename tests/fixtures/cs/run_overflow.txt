@@ -1,0 +1,9 @@
+Stack overflow.
+Repeat 261299 times:
+--------------------------------
+   at Crash.Inventory.Depth(Int32)
+--------------------------------
+   at Program+<<Main>$>d__0.MoveNext()
+   at System.Runtime.CompilerServices.AsyncMethodBuilderCore.Start[[System.__Canon, System.Private.CoreLib, Version=8.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]](System.__Canon ByRef)
+   at Program.<Main>$(System.String[])
+   at Program.<Main>(System.String[])

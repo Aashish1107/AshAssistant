@@ -10,6 +10,13 @@ RULES = ("correct", "leaks", "overhead", "duplicates", "guidelines", "naming")
 RULE_TITLES = {"correct": "correctness", "leaks": "no leaks", "overhead": "minimum overhead",
                "duplicates": "no duplicate code", "guidelines": "C++ Core Guidelines",
                "naming": "project style"}
+GUIDELINES = {"cpp": "C++ Core Guidelines", "csharp": ".NET guidelines"}
+
+
+def rule_title(rule: str, language: str = "cpp") -> str:
+    if rule == "guidelines":
+        return GUIDELINES.get(language, "the language's guidelines")
+    return RULE_TITLES.get(rule, rule)
 
 
 @dataclass
@@ -118,7 +125,7 @@ class Suggestion:
 class Report:
     command: str
     exit_code: int
-    language: str = ""                 # "cpp" when the C++ pack recognised the command or output
+    language: str = ""                 # "cpp" or "csharp": the pack that recognised the command or output
     phase: str = ""                    # configure | build | link | run | unknown
     diagnostics: List[Diagnostic] = field(default_factory=list)
     suggestions: List[Suggestion] = field(default_factory=list)
@@ -128,6 +135,7 @@ class Report:
     convention: str = ""               # the naming convention the review used
     notes: List[str] = field(default_factory=list)     # tool hints ("clang-tidy not installed")
     cwd: str = ""
+    analyzer: List[Diagnostic] = field(default_factory=list)   # C# analyzer warnings, for the review
 
     @property
     def errors(self) -> List[Diagnostic]:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .fixes import CPP_EXT, HDR_EXT, Context, verify
 from .model import RULES, Diagnostic, Edit, Fix, Report, Suggestion
@@ -66,7 +66,7 @@ def review_system(convention: str, limit: int, root: Optional[Path] = None, lang
                                rule_meanings=", ".join(f"{r} = {RULE_IDS[r]}" for r in order))
 
 
-EXPLAIN_SYSTEM = """A C++ build or run failed. Explain the cause to the developer in one or two plain sentences, then give the smallest fix as exact edits. Answer with JSON only:
+EXPLAIN_SYSTEM = """A {language} build, test or run failed. Explain the cause to the developer in one or two plain sentences, then give the smallest fix as exact edits. Answer with JSON only:
 {"why": "<cause>", "fix": {"description": "<what to change>", "edits": [{"file": "<path>", "old": "<exact current text>", "new": "<replacement>"}]}}
 Leave "edits" empty when the fix cannot be written as an edit."""
 
@@ -178,14 +178,15 @@ def _tu_for(ctx: Context, rel: str) -> Optional[Path]:
 
 
 def model_review(client: Any, ctx: Context, report: Report, focus: Dict[str, Set[int]],
-                 findings: List[Suggestion], convention: str, settings: Dict[str, Any]) -> Tuple[str, List[Suggestion]]:
+                 findings: List[Suggestion], convention: str, settings: Dict[str, Any], language: str = "cpp",
+                 verify_fn: Optional[Callable[[Fix], Any]] = None) -> Tuple[str, List[Suggestion]]:
     code = changed_code(ctx, focus)
     if not code.strip():
         return "", []
     limit = int(settings.get("max_suggestions", 3))
     listed = "\n".join(f"- [{s.rule}] {s.file}:{s.line} {s.title} ({s.source})" for s in findings[:25]) or "- none"
     user = review_user(code, listed)
-    system = review_system(convention, limit, ctx.root, "cpp", settings.get("priority"))
+    system = review_system(convention, limit, ctx.root, language, settings.get("priority"))
     answer = _ask(client, system, user)
     data = _json(answer) or {}
     intent = str(data.get("intent") or "").strip()
@@ -208,7 +209,10 @@ def model_review(client: Any, ctx: Context, report: Report, focus: Dict[str, Set
         edits = _edits(item.get("edits"), rel)
         if edits:
             s.fix = Fix(s.title, edits, source="model")
-            verify(s.fix, _tu_for(ctx, rel), ctx)
+            if verify_fn is not None:
+                verify_fn(s.fix)
+            else:
+                verify(s.fix, _tu_for(ctx, rel), ctx)
             if s.fix.verified is False:
                 s.fix = None
                 s.confidence -= 0.3
@@ -224,6 +228,9 @@ def review_user(code: str, findings: str = "- none") -> str:
 
 def model_explain(client: Any, ctx: Context, report: Report, limit: int = 2) -> None:
     """For errors the catalog does not cover (or could not fix): a plain cause and a checked fix."""
+    from ..rules import display_name
+    language = report.language or "cpp"
+    system = EXPLAIN_SYSTEM.replace("{language}", display_name(language))
     todo = [d for d in report.errors if not d.extra.get("follower") and (not d.code or not d.fix)][:limit]
     for d in todo:
         f, l, c = d.where
@@ -234,19 +241,26 @@ def model_explain(client: Any, ctx: Context, report: Report, limit: int = 2) -> 
         user = (f"Command: {report.command}\nError at {f}:{l}:{c}: {d.message}\n{notes}\n"
                 f"{('Catalog hint: ' + d.why) if d.why else ''}\n\n{('--- ' + f) if context else ''}\n{context}")
         try:
-            data = _json(_ask(client, EXPLAIN_SYSTEM, user, max_tokens=900)) or {}
+            data = _json(_ask(client, system, user, max_tokens=900)) or {}
         except Exception:
             return
         why = str(data.get("why") or "").strip()
-        if why and not d.code:
-            d.why = why
+        if why and (not d.code or d.kind == "runtime"):
+            d.why = why          # a crash or a failed test: the model's reading of this case beats the generic text
         fix = data.get("fix") if isinstance(data.get("fix"), dict) else None
         if fix and not d.fix:
             edits = _edits(fix.get("edits"), f)
             if edits:
                 proposal = Fix(str(fix.get("description") or "apply the model's fix"), edits, source="model")
-                verify(proposal, _tu_for(ctx, f) if f else None, ctx, d)
+                if language == "csharp":
+                    from .dotnet import verify as verify_dotnet
+                    verify_dotnet(proposal, ctx, d)
+                else:
+                    verify(proposal, _tu_for(ctx, f) if f else None, ctx, d)
                 if proposal.verified is not False:
                     d.fix = proposal
             elif fix.get("description") and not d.help:
                 d.help = str(fix["description"])
+    if language == "csharp":
+        from .dotnet import close_scratch
+        close_scratch(ctx)

@@ -1,10 +1,12 @@
 """`ashcode check [options] -- <command>`: run a build or a program, then explain and fix what went wrong.
 
     ashcode check -- cmake --build build        errors explained, fixes proposed; a clean build is reviewed
+    ashcode check -- dotnet build               the same for C# (dotnet run and dotnet test too)
     ashcode check --leaks -- ./build/shop       run under Dr. Memory (Windows) or valgrind (Linux)
     ashcode check --review --all                review the whole project now
     ashcode check --doctor                      which checkers are installed; offers to install the rest
-    ashcode explain C0201                       the long explanation of an error code
+    ashcode check --selftest --provider claude  try the model parts with Claude on sample code (asks first)
+    ashcode explain C0201                       the long explanation of an error code (S0101 for C#)
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .. import theme as themes
 from ..term import size
 from . import catalog, review, tools
-from .analyze import analyze, find_root
+from .analyze import analyze, detect, find_root, project_language
 from .fixes import Context, patched_files
 from .model import Fix, Report
 from .render import render_report
@@ -110,8 +112,9 @@ def parse_selection(text: str, count: int) -> List[int]:
 def check(args: List[str], cwd: Path, config: Any, opts: argparse.Namespace,
           out: Callable[[str], None] = print, ask: Optional[Callable[[str], bool]] = None) -> Tuple[int, Report]:
     root = find_root(cwd)
-    settings = review.load_settings(root, (config.get("check") or {}) if config is not None else {})
     command = command_text(args) if args else ""
+    language = detect(command, "", cwd)[0] if args else project_language(root)
+    settings = review.load_settings(root, (config.get("check") or {}) if config is not None else {}, language or "cpp")
     code, output = 0, ""
     if args:
         run_args = args
@@ -133,7 +136,7 @@ def check(args: List[str], cwd: Path, config: Any, opts: argparse.Namespace,
         else:
             code, output = run_live(run_args, cwd)
     report = analyze(command, output, code, cwd, root, fix=True, verify=not opts.no_verify) if args else \
-        Report(command="", exit_code=0, language="cpp", phase="build", cwd=str(cwd))
+        Report(command="", exit_code=0, language=language or "cpp", phase="build", cwd=str(cwd))
     client = None if opts.no_ai else model_client(config) if config is not None else None
     if client is not None and report.errors:
         try:
@@ -142,15 +145,18 @@ def check(args: List[str], cwd: Path, config: Any, opts: argparse.Namespace,
         except Exception as error:
             report.notes.append(f"the model did not answer ({type(error).__name__})")
     wants_review = opts.review or (not opts.no_review and settings.get("review", "auto") == "auto"
-                                   and report.language == "cpp" and report.phase in ("build", "build+run")
+                                   and report.language in REVIEWED and report.phase in ("build", "build+run")
                                    and not report.failed)
-    if wants_review and (report.language == "cpp" or not args):
+    if wants_review and (report.language in REVIEWED or not args):
         review.run_review(report, Context(root, cwd, command), settings, client=client,
                           all_findings=opts.all, explicit=opts.review or not args, ask=ask, out=out)
     if client is None and not opts.no_ai and (report.errors or report.suggestions or wants_review):
-        report.notes.append("start the local AI (ashai start) for explanations of unusual errors and "
-                            "suggestions based on what your code is for")
+        report.notes.append("connect a model (the local AI with `ashai start`, or Claude with `ashcode connect "
+                            "claude`) for explanations of unusual errors and suggestions based on what your code is for")
     return code, report
+
+
+REVIEWED = ("cpp", "csharp")
 
 
 def _run_quiet(args: List[str], cwd: Path) -> Tuple[int, str]:
@@ -172,6 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     ap.add_argument("--doctor", action="store_true", help="show the checkers and offer to install missing ones")
     ap.add_argument("--ignore", metavar="ID", help="stop showing the suggestion with this id")
+    ap.add_argument("--selftest", action="store_true", help="try Ash-Check's model parts with the model AshCode "
+                                                             "uses (sample code, asks before it spends)")
+    ap.add_argument("--provider", help="with --selftest: local, claude, openai or server:<name>")
+    ap.add_argument("--model", help="with --selftest: the model id")
+    ap.add_argument("--yes", action="store_true", help="with --selftest: do not ask before running")
     ap.add_argument("--quiet-run", action="store_true", help=argparse.SUPPRESS)
     return ap
 
@@ -190,7 +201,9 @@ def doctor(out: Callable[[str], None], ask: Callable[[str], bool]) -> int:
     out(t.style("Ash-Check tools", "accent", bold=True))
     for name, path in tools.status().items():
         mark = t.style("✓", "ok") if path else t.style("✗", "error")
-        purpose = tools.TOOLS.get(name, {}).get("purpose", "builds your code" if name in ("g++", "cmake") else "")
+        purpose = tools.TOOLS.get(name, {}).get("purpose", "builds your code" if name in ("g++", "cmake") else
+                                                 "builds and checks C# (the .NET analyzers come with it)"
+                                                 if name == "dotnet" else "")
         out(f"  {mark} {name:<13} {path or 'not installed'}" + (t.style(f"  · {purpose}", "dim") if purpose else ""))
     missing = [n for n, p in tools.status().items() if not p and n in tools.TOOLS]
     if missing:
@@ -210,6 +223,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     cwd = Path.cwd()
     if opts.doctor:
         return doctor(print, _ask_tty)
+    if opts.selftest:
+        from .selftest import main as selftest_main
+        return selftest_main(config, print, ask=None if opts.yes else _ask_tty, provider=opts.provider,
+                             model=opts.model)
     if opts.ignore:
         review.ignore(find_root(cwd), opts.ignore)
         print(f"  suggestion {opts.ignore} will not be shown again")

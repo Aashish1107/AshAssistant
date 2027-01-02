@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 from .. import theme as themes
 from ..term import truncate, width, wrap
 from .gcc import caret_span, source_line
-from .model import RULE_TITLES, Diagnostic, Fix, Report, Suggestion
+from .model import RULES, Diagnostic, Fix, Report, Suggestion, rule_title
 
 LABELS = {"error": "error", "warning": "warning", "note": "note"}
 
@@ -21,6 +21,8 @@ def _sev_role(d: Diagnostic) -> str:
 def _label(d: Diagnostic) -> str:
     if d.kind == "runtime" and d.code == "R0610":
         return "leak"
+    if d.tool == "test":
+        return "test failed"
     if d.kind == "runtime":
         return "crash" if d.severity == "error" else "warning"
     return LABELS.get(d.severity, d.severity)
@@ -113,7 +115,7 @@ def render_diagnostic(d: Diagnostic, cols: int, number: Dict[int, int], files: D
     elif d.help:
         rows += wrap(t.style("fix: ", "ok", bold=True) + d.help, cols, bar, cont + "     ")
     if d.rule and d.rule not in ("correct",):
-        rows.append(bar + t.style("rule: " + RULE_TITLES.get(d.rule, d.rule), "dim"))
+        rows.append(bar + t.style("rule: " + rule_title(d.rule, d.extra.get("lang", "cpp")), "dim"))
     if d.followers:
         k = len(d.followers)
         rows.append(bar + t.style(f"also: {k} more error{'s follow' if k != 1 else ' follows'} from this one "
@@ -128,12 +130,12 @@ def render_diagnostic(d: Diagnostic, cols: int, number: Dict[int, int], files: D
     return rows
 
 
-def render_suggestion(s: Suggestion, cols: int, number: Dict[int, int], index: int) -> List[str]:
+def render_suggestion(s: Suggestion, cols: int, number: Dict[int, int], index: int, language: str = "cpp") -> List[str]:
     t = themes.current
     role = "leaks" if s.rule == "leaks" else s.rule
     color = {"correct": "error", "leaks": "error", "overhead": "accent2", "duplicates": "warn",
              "guidelines": "accent", "naming": "dim"}.get(role, "accent")
-    head = t.style(f"{index}.", color, bold=True) + " " + t.style(RULE_TITLES.get(s.rule, s.rule), color)
+    head = t.style(f"{index}.", color, bold=True) + " " + t.style(rule_title(s.rule, language), color)
     loc = t.style(f"  {s.file}:{s.line}" if s.file else "", "dim")
     rows = wrap(head + loc + "  " + t.style(s.title, bold=True), cols, " ", "     ")
     bar = "     "
@@ -174,7 +176,13 @@ def summary_line(r: Report) -> str:
         if r.exit_code:
             return t.style(f"✗ the program exited with code {r.exit_code}", "error", bold=True)
         return t.style("✓ ran ok", "ok", bold=True) + t.style(wtxt, "warn")
-    what = {"configure": "configure", "build": "build", "link": "build"}.get(r.phase, "command")
+    if r.phase == "test":
+        failing = [d for d in errs if d.tool == "test"]
+        if failing:
+            return t.style(f"✗ {len(failing)} failing test{'s' if len(failing) != 1 else ''}", "error", bold=True)
+        if not errs and not r.exit_code:
+            return t.style("✓ tests passed", "ok", bold=True) + t.style(wtxt, "warn")
+    what = {"configure": "configure", "build": "build", "link": "build", "test": "tests", "run": "run"}.get(r.phase, "command")
     if errs or r.exit_code:
         if not errs:
             return t.style(f"✗ {what} failed (exit code {r.exit_code})", "error", bold=True)
@@ -200,9 +208,10 @@ def render_report(r: Report, cols: int, verbose: bool = False, show_warnings: bo
                      cols, "", "  ")
     if r.suggestions:
         rows.append(t.style("Suggestions", "accent", bold=True) +
-                    t.style(f"  (only what matters, in rule order: {' → '.join(RULE_TITLES[x] for x in ('correct', 'leaks', 'overhead', 'duplicates', 'guidelines', 'naming'))})", "faint"))
+                    t.style(f"  (only what matters, in rule order: {' → '.join(rule_title(x, r.language) for x in RULES)})",
+                            "faint"))
         for i, s in enumerate(r.suggestions, 1):
-            rows += render_suggestion(s, cols, number, i)
+            rows += render_suggestion(s, cols, number, i, r.language or "cpp")
         if r.hidden_suggestions:
             rows.append(t.style(f"  + {r.hidden_suggestions} smaller one{'s' if r.hidden_suggestions != 1 else ''} "
                                 "held back (ashcode check --review --all shows them)", "faint"))

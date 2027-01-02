@@ -1,0 +1,11 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+{ROOT}/shop/src/Cart.cs(9,34): error CS1002: ; expected [{ROOT}/shop/Shop.csproj]
+
+Build FAILED.
+
+{ROOT}/shop/src/Cart.cs(9,34): error CS1002: ; expected [{ROOT}/shop/Shop.csproj]
+    0 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:01.16
