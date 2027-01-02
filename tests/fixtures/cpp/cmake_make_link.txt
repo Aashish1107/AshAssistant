@@ -1,0 +1,11 @@
+[ 33%] Building CXX object CMakeFiles/shop.dir/src/main.cpp.o
+[ 66%] Building CXX object CMakeFiles/shop.dir/src/cart.cpp.o
+[100%] Linking CXX executable shop
+/usr/bin/ld: CMakeFiles/shop.dir/src/cart.cpp.o: in function `helper()':
+cart.cpp:(.text+0x0): multiple definition of `helper()'; CMakeFiles/shop.dir/src/main.cpp.o:main.cpp:(.text+0x0): first defined here
+/usr/bin/ld: CMakeFiles/shop.dir/src/main.cpp.o: in function `main':
+main.cpp:(.text+0x9c): undefined reference to `tax(double)'
+collect2: error: ld returned 1 exit status
+gmake[2]: *** [CMakeFiles/shop.dir/build.make:113: shop] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:83: CMakeFiles/shop.dir/all] Error 2
+gmake: *** [Makefile:91: all] Error 2

@@ -326,15 +326,15 @@ class CustomCommandTests(unittest.TestCase):
             root, home = Path(tmp) / "proj", Path(tmp) / "home"
             (root / ".ash" / "commands" / "git").mkdir(parents=True)
             (home / "commands").mkdir(parents=True)
-            (root / ".ash" / "commands" / "review.md").write_text(
+            (root / ".ash" / "commands" / "audit.md").write_text(
                 "---\ndescription: Review a file\nargument-hint: <file>\n---\nReview $ARGUMENTS carefully.")
             (root / ".ash" / "commands" / "git" / "msg.md").write_text("# Write a commit message\nfor $1")
             (home / "commands" / "help.md").write_text("cannot replace a built-in")
             found = load_custom_commands(root, home)
-            self.assertEqual(set(found), {"/review", "/git:msg"})
-            self.assertEqual(found["/review"]["args"], "<file>")
-            self.assertIn("Review a file", found["/review"]["description"])
-            self.assertEqual(expand_command(found["/review"]["body"], "app.py"), "Review app.py carefully.")
+            self.assertEqual(set(found), {"/audit", "/git:msg"})
+            self.assertEqual(found["/audit"]["args"], "<file>")
+            self.assertIn("Review a file", found["/audit"]["description"])
+            self.assertEqual(expand_command(found["/audit"]["body"], "app.py"), "Review app.py carefully.")
             self.assertIn("for main", expand_command(found["/git:msg"]["body"], "main"))
             self.assertTrue(expand_command("Summarize.", "the diff").endswith("the diff"))
 

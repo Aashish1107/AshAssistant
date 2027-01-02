@@ -170,6 +170,8 @@ class Bash(Tool):
         body = output if output else "(no output)"
         if notes:
             body += "\n" + " ".join(notes)
+        if code != 0 or "warning:" in output:
+            body += _check_summary(command, output, code, ctx)
         lines = len(output.splitlines()) if output else 0
         summary = f"{lines} line{'s' if lines != 1 else ''} of output"
         if timed_out:
@@ -177,3 +179,15 @@ class Bash(Tool):
         elif code != 0:
             summary += f", exit code {code}"
         return ToolResult(body, summary, is_error=timed_out or code != 0)
+
+
+def _check_summary(command: str, output: str, code: int, ctx: ToolContext) -> str:
+    """Ash-Check's structured reading of a failed build or run, for the model (no fix compiling here)."""
+    try:
+        from ..check.analyze import analyze
+        report = analyze(command, output, code, ctx.cwd, fix=True, verify=False)
+    except Exception:
+        return ""
+    if not report.language or not report.diagnostics:
+        return ""
+    return "\n\n" + report.summary_for_model()

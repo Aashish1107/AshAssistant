@@ -184,6 +184,27 @@ In a terminal, AshCode draws a live screen: the conversation scrolls above, and 
 - **Context handling.** The context window is read from the server. When it gets close to the limit, AshCode compacts the conversation into a model-written summary (reusing the KV cache); after `context_length_exceeded` it compacts and retries.
 - **Responsive.** It streams answers and reasoning, shows a spinner with the elapsed time while the model reads a long prompt, and Esc (or Ctrl+C) interrupts on Windows too.
 
+## Ash-Check: errors explained, fixes checked, code reviewed
+
+Run a build or a program through AshCode and it reads the result like a reviewer would. C++ with GCC and CMake is the first language; the design takes more languages as "packs".
+
+```
+ashcode check -- cmake --build build        a failed build: each root error explained, with a fix
+ashcode check -- ./build/shop               a crash: what happened and where
+ashcode check --leaks -- ./build/shop       run under Dr. Memory (Windows) or valgrind (Linux)
+ashcode check --review --all                review the whole project now
+ashcode check --doctor                      which checkers are installed; offers to install the rest
+ashcode explain C0201                       the long explanation of an error code
+```
+
+Inside AshCode, `!cmake --build build` is checked automatically; `/check`, `/review`, `/fix 2` and `/explain C0201` do the rest.
+
+- **Errors.** GCC, the linker, CMake, make/ninja and crashing programs (segfaults, Windows access violations, uncaught exceptions, asserts, AddressSanitizer, UBSan, LeakSanitizer, valgrind, Dr. Memory) become one report. Follow-on errors fold into their cause ("3 errors from 1 cause"), template errors point at your line instead of the library's, and common problems get an Ash code (C0101 missing include, C0201 missing `;`, L0402 undefined reference, R0610 leak...) with a plain title, the cause and the fix.
+- **Fixes, checked first.** A proposed fix is applied to a scratch copy and compiled with your project's own flags (from `compile_commands.json`) before it is shown as `✓ compiles`. `/fix N` applies it, shows the diff and rebuilds. For link errors AshCode searches the project: "declared in src/cart.h:4, but no .cpp defines it", or "src/tax.cpp is not in add_executable".
+- **Review, only when it matters.** After a build that passes, AshCode looks at the code you changed (git diff) and suggests at most 3 things, in this rule order: correct → no leaks → minimum overhead → no duplicate code → C++ Core Guidelines → the project's own naming. Naming follows what the project already does (Google style for new projects); exceptions are fine. clang-tidy and cppcheck are used when installed (AshCode offers to install them), plus its own checks: copies in loops and parameters, `reserve`, `std::endl` in loops, raw `new`/`malloc`, duplicated blocks, naming. With the local model running, AshCode first says what the code is for, then proposes better approaches; its edits are compiled before they are shown. Dismiss one with `/check ignore N` and it does not come back.
+
+A project can tune this in `.ash/check.json`, e.g. `{"max_suggestions": 5, "review": "ask"}`. Add `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` to your CMakeLists.txt so every fix can be verified and clang-tidy can read your flags.
+
 ## Settings
 
 `~/.ashcode/settings.json` (user), `.ash/settings.json` (project) and `.ash/settings.local.json` (personal). Environment variables `ASHCODE_BASE_URL`, `ASHCODE_MODEL`, `ASHCODE_API_KEY`. Main keys:
@@ -212,7 +233,9 @@ ashcode/   the agent: cli.py (REPL, slash commands), agent.py (loop, compaction)
            OpenAI client, tool-call parsing), tools/ (files, shell, search, web, todo, repl,
            semantic), sense.py (code index, watcher), permissions.py, prompts.py, session.py,
            tui.py (the live screen: input box, menus, dialogs), term.py (raw keys, widths),
-           theme.py (dark: black and red; light: white, blue, cyan), markdown.py, ui.py (plain UI)
+           theme.py (dark: black and red; light: white, blue, cyan), markdown.py, ui.py (plain UI),
+           check/ (Ash-Check: gcc.py parsers, catalog.py error codes, fixes.py checked fixes,
+           review.py rules/duplicates/naming, tools.py clang-tidy/cppcheck/valgrind/Dr. Memory, ai.py)
 ashai/     the local AI: hardware.py, catalog.py (model choice), memory.py (expert-memory
            profiles, KV slots), colibri.py (install/start/stop, engine patches), sense.py
            (embedding server), patches/ (Ash's colibri patch), cli.py

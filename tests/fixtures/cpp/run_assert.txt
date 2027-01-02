@@ -1,0 +1,1 @@
+crash: src/crash.cpp:11: int main(int, char**): Assertion `n == 3' failed.

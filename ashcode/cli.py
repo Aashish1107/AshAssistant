@@ -51,6 +51,10 @@ COMMANDS = [
     ("/rate", "good|bad", "label the last request for training"),
     ("/ai", "<cmd>", "the local AI: status · start · stop · models · doctor · sense · mini"),
     ("/doctor", "", "check the local AI setup"),
+    ("/check", "[command]", "run a build or program; errors explained, fixes proposed, clean builds reviewed"),
+    ("/review", "[--all]", "review changed code: leaks, overhead, duplicates, guidelines, project style"),
+    ("/fix", "[n|1-3|all]", "apply a fix Ash-Check proposed, then rebuild"),
+    ("/explain", "<code>", "the long explanation of an Ash-Check code, e.g. /explain C0201"),
     ("/exit", "", "quit (also ctrl+d)"),
 ]
 ALIASES = {"/quit": "/exit", "/usage": "/cost", "/q": "/exit"}
@@ -228,6 +232,8 @@ class App:
         self.custom = load_custom_commands(config.project_root, config.home)
         self._files: List[str] = []
         self._files_at = -1e9
+        self.last_report = None
+        self.last_check_command = ""
         self._files_lock = __import__("threading").Lock()
 
     # ---- Ash-Sense --------------------------------------------------------
@@ -418,15 +424,150 @@ class App:
         return self.agent.run(self.expand_mentions(text))
 
     # ---- commands --------------------------------------------------------
-    def shell_shortcut(self, command: str) -> None:
+    def shell_shortcut(self, command: str, explicit: bool = False) -> None:
         code, output, new_cwd, timed_out = run_command(command, self.ctx.cwd, 600, self.ctx.shell)
         if new_cwd:
             self.ctx.cwd = new_cwd
-        self.ui.out(output)
-        if code:
+        report = self.check_output(command, output, code, explicit)
+        checked = report is not None and (report.diagnostics or report.suggestions)
+        if not checked or report.phase == "run":
+            self.ui.out(output.rstrip("\n"))
+        elif output.strip():
+            n = len(output.strip().splitlines())
+            self.ui.info(f"  ({n} line{'s' if n != 1 else ''} of output; Ash-Check's reading follows)")
+        if report is not None and (checked or report.language):
+            self.show_report(report)
+        elif code:
             self.ui.info(f"[exit code {code}]")
         shown = output if len(output) < 8000 else output[:4000] + "\n...\n" + output[-4000:]
+        if checked:
+            shown = report.summary_for_model() + "\n\nLast lines of the output:\n" + "\n".join(
+                output.strip().splitlines()[-40:])
         self.pending_notes.append(f"I ran `{command}` myself (exit code {code}). Output:\n```\n{shown}\n```")
+
+    # ---- Ash-Check --------------------------------------------------------
+    def check_settings(self):
+        from .check import review
+        from .check.analyze import find_root
+        root = find_root(self.ctx.cwd)
+        return root, review.load_settings(root, self.config.get("check") or {})
+
+    def check_output(self, command: str, output: str, code: int, explicit: bool = False):
+        """Ash-Check's report for a command the user ran; None when it is not a build or program it knows."""
+        try:
+            from .check import review
+            from .check.analyze import analyze
+            from .check.fixes import Context
+        except Exception:
+            return None
+        root, settings = self.check_settings()
+        with self.ui.working("Checking"):
+            report = analyze(command, output, code, self.ctx.cwd, root)
+        if not report.language and not explicit:
+            return None
+        client = self.client if self.agent else None
+        ctx = Context(root, self.ctx.cwd, command)
+        if client is not None and report.errors:
+            try:
+                from .check.ai import model_explain
+                with self.ui.working("Explaining"):
+                    model_explain(client, ctx, report)
+            except KeyboardInterrupt:
+                raise
+            except Exception:
+                pass
+        if report.language == "cpp" and report.phase in ("build", "build+run") and not report.failed and \
+                settings.get("review", "auto") == "auto":
+            with self.ui.working("Reviewing"):
+                review.run_review(report, ctx, settings, client=client, ask=self.ui.confirm, out=self.ui.info)
+        self.last_report = report
+        self.last_check_command = command
+        return report
+
+    def show_report(self, report) -> None:
+        from .check.render import render_report
+        from .term import size
+        cols = max(60, min(size()[0] - 1, 110))
+        self.ui.out("\n".join(render_report(report, cols)))
+
+    def run_fixes(self, selection: str) -> None:
+        from .check.cli import apply_fix, parse_selection
+        from .check.fixes import Context, patched_files
+        from .tools.files import make_diff
+        r = self.last_report
+        fixes = r.fixes() if r else []
+        if not fixes:
+            self.ui.info("  No fixes to apply. Run a build with ! or /check first.")
+            return
+        chosen = parse_selection(selection or "1", len(fixes))
+        if not chosen:
+            self.ui.error(f"  /fix 1..{len(fixes)} (or 1-{len(fixes)}, or all)")
+            return
+        root, _ = self.check_settings()
+        ctx = Context(root, self.ctx.cwd, r.command)
+        applied = 0
+        for n in chosen:
+            fix = fixes[n - 1][1]
+            patched = patched_files(fix, ctx)
+            if not patched:
+                self.ui.warn(f"  fix {n} no longer applies (the file changed)")
+                continue
+            for path, new in patched.items():
+                diff = make_diff(ctx.text(path) or "", new, ctx.rel(path))
+                self.ui.tool_call(f"edit_file({ctx.rel(path)})")
+                self.ui.tool_result(f"fix {n}: {fix.description}", display=diff)
+            apply_fix(fix, ctx)
+            applied += 1
+        if applied and r.command and r.phase in ("build", "build+run", "configure"):
+            self.ui.info(f"  rebuilding to check: {r.command}")
+            with self.ui.working("Rebuilding"):
+                self.shell_shortcut(r.command)
+
+    def check_command(self, rest: str) -> None:
+        from .check import review, tools
+        root, settings = self.check_settings()
+        words = rest.split()
+        if words[:1] == ["ignore"]:
+            r = self.last_report
+            idx = int(words[1]) if len(words) > 1 and words[1].isdigit() else 0
+            if not r or not 0 < idx <= len(r.suggestions):
+                self.ui.error("  /check ignore <suggestion number from the last check>")
+                return
+            review.ignore(root, r.suggestions[idx - 1].id)
+            self.ui.info(f"  suggestion {idx} will not be shown again")
+            return
+        if words[:1] == ["doctor"]:
+            for name, path in tools.status().items():
+                self.ui.out(f"  {'✓' if path else '✗'} {name:<13} {path or 'not installed'}")
+            tools.forget_answers()
+            for name in [n for n, p in tools.status().items() if not p and n in tools.TOOLS]:
+                tools.offer_install(name, self.ui.confirm, self.ui.info, run=self._run_suspended)
+            return
+        command = rest.strip() or self.last_check_command
+        if not command:
+            self.ui.error("  /check <build or run command>, e.g. /check cmake --build build")
+            return
+        with self.ui.working("Running " + command[:40]):
+            self.shell_shortcut(command, explicit=True)
+
+    def _run_suspended(self, argv: List[str]) -> int:
+        import subprocess
+        with self.ui.suspend():
+            return subprocess.call(argv)
+
+    def review_now(self, rest: str) -> None:
+        from .check import review
+        from .check.fixes import Context
+        from .check.model import Report
+        root, settings = self.check_settings()
+        report = Report(command=self.last_check_command, exit_code=0, language="cpp", phase="build",
+                        cwd=str(self.ctx.cwd))
+        with self.ui.working("Reviewing"):
+            review.run_review(report, Context(root, self.ctx.cwd, self.last_check_command), settings,
+                              client=self.client if self.agent else None, all_findings="--all" in rest,
+                              explicit=True, ask=self.ui.confirm, out=self.ui.info)
+        self.last_report = report
+        self.show_report(report)
 
     def memory_note(self, note: str) -> None:
         path = self.config.project_root / "ASH.md"
@@ -465,6 +606,16 @@ class App:
             self.export(rest)
         elif name == "/config":
             self.show_config()
+        elif name == "/check":
+            self.check_command(rest)
+        elif name == "/review":
+            self.review_now(rest)
+        elif name == "/fix":
+            self.run_fixes(rest)
+        elif name == "/explain":
+            from .check.catalog import explain
+            text = explain(rest) if rest else None
+            ui.out(text or "  /explain <code>, e.g. /explain C0201 (codes appear as error[C0201])")
         elif name == "/doctor":
             from ashai.cli import main as ashai_main
             with ui.suspend():
@@ -1016,6 +1167,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     setup_console()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "check":
+        from .check.cli import main as check_main
+        return check_main(argv[1:])
+    if argv and argv[0] == "explain":
+        from .check.cli import explain_main
+        return explain_main(argv[1:])
     if argv and argv[0] in ("demo", "--demo"):
         from .demo import main as demo_main
         return demo_main(argv[1:])

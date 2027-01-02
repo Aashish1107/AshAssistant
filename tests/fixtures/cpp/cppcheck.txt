@@ -1,0 +1,12 @@
+src/warnings.cpp:7:0: warning: Found an exit path from function with non-void return type that has missing return statement [missingReturn]
+    if (x > 0) return 1;
+^
+src/warnings.cpp:3:1: warning: Class 'Base' which is inherited by class 'Derived' does not have a virtual destructor. [virtualDestructor]
+struct Base { virtual void f() {} };
+^
+src/warnings.cpp:11:16: warning: Variable 'unused' is assigned a value that is never used. [unreadVariable]
+    int unused = 3;
+               ^
+src/warnings.cpp:15:11: warning: Variable 'b' is allocated memory that is never used. [unusedAllocatedMemory]
+    Base* b = new Derived();
+          ^

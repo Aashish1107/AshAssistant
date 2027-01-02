@@ -24,6 +24,20 @@ Training decisions (30 Dec 2026):
 | Training data | Local only | `ashbench collect` runs generated tasks and keeps Ash's own passing runs. Ash-mini learns from Ash-Core's sub-call answers in those runs (Ash-Core is the local teacher) |
 | Rented GPU | No | Ash-Core (Qwen3.6-35B-A3B) is not fine-tuned. Training covers what fits the 8 GB card: Ash-mini, the decision head, and the mHC and Ash-Think experiments |
 
+## Decisions (2 Jan 2027): Ash-Check, the error checker and reviewer
+
+| Question | Your answer | Effect |
+|---|---|---|
+| Compiler / build | GCC, CMake | The C++ pack parses GCC, GNU ld, CMake, make and ninja output; fixes are verified with the flags in `compile_commands.json` |
+| Where it catches errors | In AshCode and with `ashcode check <command>` | `!` commands and `/check` in AshCode; `ashcode check -- cmake --build build` in any terminal. No automatic shell hook |
+| Fixes | Propose them | Fixes are compiled on a scratch copy first and applied only when you say so (`/fix N`, `--fix`) |
+| What it reviews | Style only when needed, better approaches once it understands the code, productive code | Review of changed code after a passing build, at most 3 suggestions; the model states what the code is for before suggesting |
+| Rules | C++ Core Guidelines, Google, LLVM, plus minimum overhead, no leaks, no duplicate code | Order when they conflict: correct → no leaks → minimum overhead → no duplicate code → Core Guidelines → naming/formatting |
+| Google vs LLVM naming | Match each project | The project's own convention is learned from its code; Google style for new projects |
+| Exceptions | Allowed | Follows the Core Guidelines; no suggestions to remove exceptions |
+| Extra tools | Offer to install | clang-tidy, clang-format, cppcheck, Dr. Memory (Windows) / valgrind (Linux): asked once per tool, installed with MSYS2 pacman or winget after you approve |
+| Training data for the checker | Recommended | Later phase: generated broken C++ programs compiled with your GCC; your own errors only when you `/rate` them |
+
 ## What is built
 
 | Component | Paper | Where | Verified |
@@ -44,6 +58,7 @@ Training decisions (30 Dec 2026):
 | Sub-call logging and `ashtrain data --subcalls` (Ash-mini's distillation set) | RLM | `ashcode/tools/_repl_worker.py`, `ashtrain/data.py` | end to end |
 | Ash-mini: `ashai mini install/use/start/stop`, VRAM split (3 GB Ash-mini, the rest Ash-Core) | RLM | `ashai/mini.py` | a tiny Ash-mini served by colibri's qwen36 engine answered AshCode's `llm_batch`; the root model got none |
 | `ashtrain export`: LoRA merge, llama.cpp GGUF conversion, Q4_K_M, deploy | — | `ashtrain/export.py` | tiny Qwen3: sft → export → coli import → serve → answers |
+| Ash-Check: GCC/ld/CMake/make/ninja/runtime/sanitizer/valgrind/Dr. Memory parsing, cascades folded, 64 error codes with explanations, fixes compiled before they are shown, link-error search of the project, review of changed code by rule order (clang-tidy, cppcheck, own checks, duplicates, project naming, the model's intent and suggestions) | — | `ashcode/check/` | 16 tests on real GCC 13, CMake/Ninja, ASan/LSan/UBSan and valgrind output captured here; fixes verified with real g++; Dr. Memory and MinGW formats from their documented output, not yet run on Windows |
 | AshCode session screen: bordered input box, `/` and `@` menus, type-ahead queue, Esc to interrupt, Shift+Tab modes, permission menus, numbered diffs, Esc Esc rewind, custom commands; themes dark (black and red) and light (white, blue, cyan) | — | `ashcode/tui.py`, `theme.py`, `term.py`, `markdown.py` | 26 unit tests; driven in a pseudo-terminal against the scripted server in both themes (menus, streamed Markdown, an edit approved in the dialog and applied, mode switch, queued message, theme picker). Not yet run on Windows |
 
 Not yet measured: anything on your real model and PC. Run `ashbench` first, then

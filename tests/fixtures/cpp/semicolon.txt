@@ -1,0 +1,7 @@
+src/semicolon.cpp: In function 'int main()':
+src/semicolon.cpp:5:5: error: expected ',' or ';' before 'int'
+    5 |     int b = 2;
+      |     ^~~
+src/semicolon.cpp:6:22: error: 'b' was not declared in this scope
+    6 |     std::cout << a + b << "\n";
+      |                      ^

@@ -33,6 +33,10 @@ DEFAULTS: Dict[str, Any] = {
     "thinking": None,            # None: the model's default; True/False forces it
     "show_thinking": True,
     "theme": "auto",             # auto | dark (black and red) | light (white with blue and cyan)
+    # Ash-Check: builds and runs explained, fixes proposed (and compiled first), changed code reviewed.
+    # Rule order: correct, no leaks, minimum overhead, no duplicate code, Core Guidelines, project style.
+    # A project can override these in .ash/check.json.
+    "check": {"review": "auto", "max_suggestions": 3, "min_confidence": 0.6, "offer_installs": True},
     "paint_background": False,   # also set the terminal's background to black / white while AshCode runs
     "context_window": 0,         # 0: ask the server (/v1/models context_length)
     "auto_compact": True,

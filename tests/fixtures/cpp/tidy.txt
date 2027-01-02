@@ -1,0 +1,9 @@
+/work/src/leak.cpp:3:27: warning: returning a newly created resource of type 'int *' or 'gsl::owner<>' from a function whose return type is not 'gsl::owner<>' [cppcoreguidelines-owning-memory]
+    3 | int* make_buffer(int n) { return new int[n]; }
+      |                           ^~~~~~~~~~~~~~~~~
+/work/src/warnings.cpp:16:5: warning: deleting a pointer through a type that is not marked 'gsl::owner<>'; consider using a smart pointer instead [cppcoreguidelines-owning-memory]
+   16 |     delete b;
+      |     ^      ~
+/work/src/warnings.cpp:15:5: note: variable declared here
+   15 |     Base* b = new Derived();
+      |     ^~~~~~~~~~~~~~~~~~~~~~~
