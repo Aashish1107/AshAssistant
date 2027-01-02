@@ -58,6 +58,9 @@ class ToolBlockFilter:
             self.forward("text", out)
 
 
+PROVIDER_KEYS = {"anthropic_content", "is_error"}
+
+
 class Agent:
     def __init__(self, config: Config, client: ChatClient, registry: ToolRegistry,
                  permissions: Permissions, ui: UI, ctx: ToolContext):
@@ -71,6 +74,15 @@ class Agent:
         mode = str(config.get("tool_mode", "auto")).lower()
         self.tool_mode = "text" if mode == "text" else "native"
         self.tool_mode_locked = mode in ("text", "native")
+        if getattr(client, "provider", "local") in ("anthropic", "openai"):
+            self.tool_mode, self.tool_mode_locked = "native", True
+        self.cost_total = 0.0
+        self.cost_known = False
+        self.effort: str = str(config.get("effort") or "")
+        # Claude checks that earlier turns were not edited: the instructions a conversation
+        # started with stay, and later changes are appended as system messages.
+        self._frozen: Optional[Tuple[Dict[str, Any], str]] = None   # (first message, instructions)
+        self._announced = ""
         self.thinking: Optional[bool] = config.get("thinking")
         self.context_window = int(config.get("context_window") or 0)
         self.usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
@@ -92,10 +104,32 @@ class Agent:
     def rebuild_system_prompt(self) -> None:
         kind, _ = pick_shell(self.ctx.shell)
         text_tools = self.registry.schemas() if self.tool_mode == "text" else None
+        where = ""
+        if getattr(self.client, "cloud", False):
+            where = "via " + getattr(self.client, "provider_label", lambda: "a remote server")() + "'s API"
         self.system_prompt = build_system_prompt(
             self.ctx.cwd, self.ctx.project_root, self.config.home, kind,
             self.client.model, text_tools,
-            python_tool=self.registry.get("python") is not None)
+            python_tool=self.registry.get("python") is not None, where=where)
+
+    def set_client(self, client: Any) -> None:
+        """Talk to another model from the next request on; the conversation stays."""
+        self.client = client
+        self.context_window = int(self.config.get("context_window") or 0)
+        self._usage_mark = (0, 0)
+        if getattr(client, "provider", "local") in ("anthropic", "openai"):
+            self.tool_mode, self.tool_mode_locked = "native", True
+        else:
+            mode = str(self.config.get("tool_mode", "auto")).lower()
+            self.tool_mode = "text" if mode == "text" else "native"
+            self.tool_mode_locked = mode in ("text", "native")
+        if self.ctx.repl is not None:
+            self.ctx.repl.stop()
+            self.ctx.repl = None
+        self._rlm_ready = False
+        self.root_slot = None
+        self._frozen = None
+        self.rebuild_system_prompt()
 
     def setup_rlm(self) -> None:
         """Ash-Context: give the python tool its REPL, aimed at the same model.
@@ -153,6 +187,11 @@ class Agent:
                             "slots": list(range(kv)) if kv > 1 else []}
                 except Exception:
                     pass
+        if getattr(self.client, "provider", "local") in ("anthropic", "openai"):
+            # llm_query/llm_batch speak the OpenAI-compatible protocol and carry no cloud key:
+            # on Claude or OpenAI they go to the local AI when it runs.
+            self.subcalls_on = "the local AI"
+            return {"base_url": self.config.get("base_url", ""), "model": "", "colibri": False, "slots": []}
         self.subcalls_on = "Ash-Core"
         return {"base_url": self.client.base_url, "model": self.client.model,
                 "colibri": bool(info.get("colibri")), "slots": slots}
@@ -168,6 +207,7 @@ class Agent:
 
     def reset(self) -> None:
         self.messages = []
+        self._frozen = None
         self._usage_mark = (0, 0)
         self._recent_calls = []
         self.ctx.todos = []
@@ -186,10 +226,70 @@ class Agent:
             opts["preserve_thinking"] = True
         if self.root_slot is not None:
             opts["cache_slot"] = self.root_slot
+        if self.effort:
+            opts["effort"] = self.effort
         return opts
 
+    def instructions(self) -> str:
+        """The system prompt this conversation is sent with."""
+        if not getattr(self.client, "append_only", False) or not self.messages:
+            return self.system_prompt
+        first = self.messages[0]
+        if self._frozen is None or self._frozen[0] is not first:
+            self._frozen = (first, self.system_prompt)
+            self._announced = self.system_prompt
+        return self._frozen[1]
+
+    def freeze_instructions(self, text: str) -> None:
+        """A resumed session: keep the instructions it was sent with (Claude checks them)."""
+        if self.messages and text:
+            self._frozen = (self.messages[0], text)
+            self._announced = text
+
+    def _announce_changes(self) -> None:
+        """Instructions changed mid-conversation (a new folder, an edited ASH.md or rules file):
+        say what changed in a system message instead of editing the history."""
+        if not getattr(self.client, "append_only", False) or len(self.messages) < 2:
+            return
+        self.instructions()
+        if self._announced == self.system_prompt:
+            return
+        import difflib
+        old, new = self._announced.splitlines(), self.system_prompt.splitlines()
+        gone = [l for l in difflib.unified_diff(old, new, lineterm="", n=0)
+                if l.startswith("-") and not l.startswith("---") and l[1:].strip()]
+        added = [l[1:] for l in difflib.unified_diff(old, new, lineterm="", n=0)
+                 if l.startswith("+") and not l.startswith("+++") and l[1:].strip()]
+        note = ["This app received the following while you were working. AshCode's instructions changed; "
+                "these lines now replace the earlier ones."]
+        if added:
+            note.append("Now:\n" + "\n".join(added)[:12000])
+        if gone:
+            note.append("No longer true:\n" + "\n".join(l[1:] for l in gone)[:4000])
+        self.messages.append({"role": "system", "content": "\n\n".join(note)})
+        self._announced = self.system_prompt
+
     def _wire_messages(self) -> List[Dict[str, Any]]:
-        return [{"role": "system", "content": self.system_prompt}] + self.messages
+        messages = [{"role": "system", "content": self.instructions()}] + self.messages
+        if getattr(self.client, "provider", "local") == "anthropic":
+            return messages
+        # Other servers get plain OpenAI-style messages: no Claude blocks or error flags.
+        messages = [{k: v for k, v in m.items() if k not in PROVIDER_KEYS} if PROVIDER_KEYS & m.keys() else m
+                    for m in messages]
+        if getattr(self.client, "supports_system_messages", lambda: False)():
+            return messages
+        # Models whose chat template takes one system message: notes join the user's message.
+        out: List[Dict[str, Any]] = [messages[0]]
+        for m in messages[1:]:
+            if m.get("role") == "system":
+                text = "[AshCode] " + str(m.get("content") or "")
+                if out[-1].get("role") == "user" and isinstance(out[-1].get("content"), str):
+                    out[-1] = dict(out[-1], content=out[-1]["content"] + "\n\n" + text)
+                else:
+                    out.append({"role": "user", "content": text})
+            else:
+                out.append(m)
+        return out
 
     # ------------------------------------------------------------------
     # token accounting
@@ -199,7 +299,7 @@ class Agent:
         if tokens and counted <= len(self.messages):
             extra = json.dumps(self.messages[counted:], ensure_ascii=False)
             return tokens + int(len(extra) / CHARS_PER_TOKEN)
-        text = self.system_prompt + json.dumps(self.messages, ensure_ascii=False)
+        text = self.instructions() + json.dumps(self.messages, ensure_ascii=False)
         if self.tool_mode == "native":
             text += json.dumps(self.registry.schemas())
         return int(len(text) / CHARS_PER_TOKEN)
@@ -210,6 +310,9 @@ class Agent:
         completion = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
         self.usage_total["prompt_tokens"] += prompt
         self.usage_total["completion_tokens"] += completion
+        if turn.cost is not None:
+            self.cost_total += turn.cost
+            self.cost_known = True
         if prompt:
             self._usage_mark = (len(self.messages), prompt + completion)
 
@@ -222,6 +325,7 @@ class Agent:
         self.setup_rlm()
         self._maybe_compact()
         self.messages.append({"role": "user", "content": user_text})
+        self._announce_changes()
         self._recent_calls = []
         self.last_error = None
         self.ctx.python_calls = 0
@@ -260,9 +364,23 @@ class Agent:
                         calls = text_calls
                         if self.tool_mode == "native":
                             turn.content, turn.tool_calls = content, calls
+                for note in turn.notices:
+                    self.ui.info("  ⎿  " + note)
                 message = self._assistant_message(turn, calls)
                 self.messages.append(message)
                 self._record_usage(turn)
+                if turn.finish_reason == "refusal":
+                    self._after_refusal(turn, calls)
+                    return content.strip()
+                if calls and turn.finish_reason in ("length", "schema_failed"):
+                    # A tool call cut off at the output limit parses as a valid, partial input:
+                    # none of this turn's calls run; the model is told and tries again.
+                    self.ui.warn("  ⎿  The model's answer hit its output limit in the middle of a tool call; "
+                                 "asking it to retry in smaller steps.")
+                    self._append_tool_results([(c, "Not run: the response hit the output limit before this "
+                                                   "tool call was complete. Redo it in smaller pieces.")
+                                               for c in calls], failed=True)
+                    continue
                 if not calls:
                     final_text = content.strip()
                     if turn.finish_reason == "length":
@@ -290,6 +408,16 @@ class Agent:
         if turn.reasoning:
             message["reasoning_content"] = turn.reasoning
         return message
+
+    def _after_refusal(self, turn: AssistantTurn, calls: List[ToolCall]) -> None:
+        """Claude's safety classifier stopped the answer (after any fallback model also declined)."""
+        from .providers.anthropic_client import SAFETY_NOTE
+        self.ui.warn(f"  ⎿  {turn.refusal or 'an automated safety check stopped the response'}. "
+                     "Nothing from the stopped part ran. Rephrase the request or try another model (/model).")
+        if calls:
+            self._append_tool_results([(c, "Not run: the response was stopped by a safety check.") for c in calls],
+                                      failed=True)
+        self.messages.append({"role": "user", "content": SAFETY_NOTE})
 
     def _drop_dangling_user(self) -> None:
         if self.messages and self.messages[-1].get("role") == "user":
@@ -350,11 +478,13 @@ class Agent:
             self.messages.append({"role": "user", "content": "[Request interrupted by user]"})
         return not stopped
 
-    def _append_tool_results(self, results: List[Tuple[ToolCall, str]]) -> None:
+    def _append_tool_results(self, results: List[Tuple[ToolCall, str]], failed: bool = False) -> None:
         if self.tool_mode == "native":
             for call, text in results:
-                self.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
-                                      "content": text})
+                message = {"role": "tool", "tool_call_id": call.id, "name": call.name, "content": text}
+                if failed or getattr(call, "failed", False):
+                    message["is_error"] = True
+                self.messages.append(message)
         else:
             blocks = [f'<tool_response name="{call.name}">\n{text}\n</tool_response>'
                       for call, text in results]
@@ -363,7 +493,13 @@ class Agent:
     def _execute(self, call: ToolCall) -> Tuple[str, bool]:
         """Run one call. Returns (result text for the model, keep going)."""
         tool = self.registry.get(call.name)
+        if call.error:
+            call.failed = True
+            self.ui.tool_call(f"{call.name}(...)")
+            self.ui.tool_result("the tool input was malformed; the model is told", is_error=True)
+            return call.error, True
         if tool is None:
+            call.failed = True
             self.ui.tool_call(f"{call.name}(?)")
             self.ui.tool_result(f"unknown tool {call.name}", is_error=True)
             return (f"Error: there is no tool named {call.name!r}. Available: "
@@ -417,6 +553,8 @@ class Agent:
         except Exception as error:  # a bug or an OS error: report it, keep the session alive
             result = ToolResult(f"Error: {type(error).__name__}: {error}", f"{type(error).__name__}: {error}",
                                 is_error=True)
+        if result.is_error:
+            call.failed = True
         self.ui.tool_result(result.summary or ("error" if result.is_error else "done"),
                             is_error=result.is_error, display=result.display,
                             kind="todo" if tool.name == "todo_write" else "")
@@ -444,6 +582,8 @@ class Agent:
         # Nothing worth summarizing yet (the system prompt alone can be most of a small window).
         if not self.config.get("auto_compact", True) or len(self.messages) < 3:
             return
+        if getattr(self.client, "server_compaction", False):
+            return     # Claude summarizes old context itself (server-side compaction)
         window = self.detect_context_window()
         threshold = float(self.config.get("compact_threshold") or 0.8)
         if self.estimate_tokens() > window * threshold:

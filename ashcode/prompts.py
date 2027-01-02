@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 MEMORY_FILES = ("ASH.md", "AGENTS.md", "CLAUDE.md")
 
-BASE_PROMPT = """You are AshCode, a coding agent running in the user's terminal on their own PC, powered by a local model. You help with software engineering: fixing bugs, adding features, refactoring, explaining code, running builds and tests.
+BASE_PROMPT = """You are AshCode, a coding agent running in the user's terminal on their own PC. You help with software engineering: fixing bugs, adding features, refactoring, explaining code, running builds and tests.
 
 # How to work
 - Be concise and direct. Answer in plain text (Markdown is fine). No preamble, no flattery.
@@ -80,7 +80,7 @@ PYTHON_HINT = ("- For inputs too large to read whole (big logs, many files, long
 
 def build_system_prompt(cwd: Path, project_root: Path, home: Path, shell_kind: str,
                         model: str, text_tools: Optional[List[Dict[str, Any]]] = None,
-                        python_tool: bool = False) -> str:
+                        python_tool: bool = False, where: str = "") -> str:
     os_name = {"win32": "Windows", "darwin": "macOS"}.get(sys.platform, platform.system() or sys.platform)
     env = [
         "# Environment",
@@ -89,7 +89,7 @@ def build_system_prompt(cwd: Path, project_root: Path, home: Path, shell_kind: s
         f"- Git repository: {_git_info(cwd)}",
         f"- OS: {os_name} {platform.release()}; shell for the bash tool: {shell_kind}",
         f"- Today's date: {datetime.date.today().isoformat()}",
-        f"- Model: {model or 'local model'}",
+        f"- Model: {model or 'local model'}" + (f" ({where})" if where else " (running on this PC)"),
     ]
     parts = [BASE_PROMPT + ("\n" + PYTHON_HINT if python_tool else ""), "\n".join(env)]
     for memory in load_memory(project_root, home):
@@ -98,6 +98,13 @@ def build_system_prompt(cwd: Path, project_root: Path, home: Path, shell_kind: s
             if len(text) > 12000:
                 text = text[:12000] + "\n...[truncated]"
             parts.append(f"# Project instructions from {memory['path']}\n{text}")
+    try:
+        from .rules import active, prompt_section
+        section = prompt_section(active(project_root, home))
+        if section:
+            parts.append(section)
+    except Exception:   # a broken rules file never stops AshCode
+        pass
     if text_tools:
         compact = json.dumps([t["function"] for t in text_tools], separators=(",", ":"))
         parts.append(TEXT_TOOLS_PROMPT.format(schemas=compact))

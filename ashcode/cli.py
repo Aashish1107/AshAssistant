@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from . import __version__
+from . import providers
 from . import theme as themes
 from .agent import Agent
 from .config import PERMISSION_MODES, Config, load_config, save_user_setting
@@ -24,6 +25,7 @@ from .tools import ToolContext, ToolRegistry, default_tools
 from .tools.shell import pick_shell, run_command
 from .tools.todo import render_todos
 from .term import truncate
+from .providers.prices import money
 from .ui import C, UI, QuietUI, setup_console
 
 COMMANDS = [
@@ -31,14 +33,17 @@ COMMANDS = [
     ("/clear", "", "start a new conversation"),
     ("/compact", "[focus]", "summarize the conversation to free context"),
     ("/context", "", "what fills the context window"),
-    ("/cost", "", "tokens used this session"),
+    ("/cost", "", "tokens and money used this session"),
     ("/rewind", "", "go back to an earlier message (also esc esc)"),
     ("/resume", "[id]", "continue a saved conversation"),
     ("/export", "[file]", "save this conversation as Markdown"),
     ("/mode", "[name]", "permissions: default · accept-edits · plan · yolo (also shift+tab)"),
-    ("/model", "[id]", "show or switch the model"),
-    ("/models", "", "the models the server has"),
-    ("/think", "[on|off|auto]", "the model's reasoning"),
+    ("/model", "[id]", "choose the model: the local AI, Claude, OpenAI or a server"),
+    ("/models", "", "the models the current provider has"),
+    ("/connect", "[claude|openai|server]", "sign in to Claude or OpenAI, or add an OpenAI-compatible server"),
+    ("/effort", "[low|medium|high|xhigh|max]", "how hard cloud models think (cost and speed)"),
+    ("/rules", "[edit|check] [lang]", "the coding rules given to the model, per language"),
+    ("/think", "[on|off|auto]", "the local model's reasoning"),
     ("/theme", "[dark|light|auto]", "colours: dark is black and red, light is white with blue"),
     ("/status", "", "model, server, context and the local AI"),
     ("/config", "", "the settings in use and their files"),
@@ -213,8 +218,8 @@ class App:
         self.config = config
         self.args = args
         self.ui = ui
-        self.client = ChatClient(config["base_url"], config.get("api_key", "local"), config.get("model", ""),
-                                 timeout=float(config.get("request_timeout") or 3600))
+        self.client_error: Optional[Exception] = None
+        self.client = self._first_client()
         cwd = Path.cwd()
         self.ctx = ToolContext(cwd=cwd, project_root=config.project_root,
                                output_limit=int(config.get("tool_output_limit") or 30000),
@@ -239,6 +244,18 @@ class App:
         self.last_report = None
         self.last_check_command = ""
         self._files_lock = __import__("threading").Lock()
+
+    def _first_client(self):
+        """The client for the provider in the settings; the local AI's if it cannot be made yet
+        (its package missing, no key): connect() then offers to fix that."""
+        provider = providers.normalize(self.config.get("provider") or "local")
+        if provider != "local":
+            try:
+                return providers.make_client(self.config, provider)
+            except (providers.sdk.SDKMissing, LLMError) as error:
+                self.client_error = error
+        return ChatClient(self.config["base_url"], self.config.get("api_key", "local"), self.config.get("model", ""),
+                          timeout=float(self.config.get("request_timeout") or 3600))
 
     # ---- Ash-Sense --------------------------------------------------------
     def embedder(self):
@@ -316,9 +333,20 @@ class App:
             self.ui.warn(f"  (Ash-mini did not start: {error}; sub-calls use Ash-Core)")
 
     def connect(self) -> bool:
-        if not ensure_server(self.config, self.client, self.ui):
+        wanted = providers.normalize(self.config.get("provider") or "local")
+        if wanted != "local" and self.client_error is not None:
+            if not self._repair_provider(wanted):
+                return False
+        if getattr(self.client, "provider", "local") == "local":
+            if not ensure_server(self.config, self.client, self.ui):
+                return False
+            self.ensure_mini()
+            from .providers import connect as conn
+            explicit = bool(getattr(self.args, "base_url", None))   # --base-url on the command line
+            if self.client.cloud and not explicit and not conn.privacy_ok(self.ui, self.config, self.client):
+                return False
+        elif not self._check_cloud():
             return False
-        self.ensure_mini()
         try:
             self.client.resolve_model()
         except LLMError as error:
@@ -333,10 +361,132 @@ class App:
         atexit.register(self.agent.close)
         return True
 
+    def _repair_provider(self, wanted: str) -> bool:
+        """The settings name a cloud provider that is not ready: install its package or sign in."""
+        from .providers import connect as conn
+        error = self.client_error
+        self.client_error = None
+        name = providers.label(wanted)
+        if isinstance(error, providers.sdk.SDKMissing):
+            self.ui.warn(f"AshCode is set to use {name}, but {error}.")
+        else:
+            self.ui.warn(f"AshCode is set to use {name}: {error}")
+        if not getattr(self.ui, "interactive", True) or not conn.connect(self.ui, self.config, wanted):
+            self.ui.info("Use /model to choose another model, or `ashcode --provider local`.")
+            return False
+        try:
+            self.client = providers.make_client(self.config, wanted)
+        except (providers.sdk.SDKMissing, LLMError) as again:
+            self.ui.error(str(again))
+            return False
+        return True
+
+    def _check_cloud(self) -> bool:
+        from .providers import connect as conn
+        if not self.client.reachable(timeout=15):
+            try:
+                self.client.list_models(timeout=15)
+            except LLMError as error:
+                self.ui.error(f"{providers.label(self.client.provider)}: {error}")
+                if getattr(error, "auth", False) and getattr(self.ui, "interactive", True):
+                    if conn.connect(self.ui, self.config, self.client.provider):
+                        self.client = providers.make_client(self.config, self.client.provider, self.client.model)
+                        return True
+                return False
+        if getattr(self.ui, "_started", None) is False:
+            self._privacy_pending = True     # asked in the live UI once it is up (repl)
+            return True
+        return conn.privacy_ok(self.ui, self.config, self.client) or self._fall_back_local()
+
+    def _settle_privacy(self) -> None:
+        """The live UI is up: the one-time 'send your code to …?' question, if it is due."""
+        if not getattr(self, "_privacy_pending", False):
+            return
+        self._privacy_pending = False
+        from .providers import connect as conn
+        if conn.privacy_ok(self.ui, self.config, self.client):
+            return
+        if self._fall_back_local() and self.agent:
+            self.agent.set_client(self.client)
+        else:
+            self.ui.warn("The local AI is not running either. /model chooses a model; /connect adds one.")
+
+    def _fall_back_local(self) -> bool:
+        self.ui.info("Staying on this computer: using the local AI.")
+        self.client = ChatClient(self.config["base_url"], self.config.get("api_key", "local"), self.config.get("model", ""),
+                                 timeout=float(self.config.get("request_timeout") or 3600))
+        return ensure_server(self.config, self.client, self.ui)
+
+    def switch_model(self, provider: Optional[str], model: str) -> bool:
+        """/model: talk to another model from the next message on; the conversation stays."""
+        from .providers import connect as conn
+        assert self.agent
+        provider = providers.normalize(provider or getattr(self.client, "provider", "local"))
+        if provider == "server":
+            provider = "local"
+        try:
+            client = providers.make_client(self.config, provider, model)
+        except providers.sdk.SDKMissing:
+            if not conn.connect(self.ui, self.config, provider):
+                return False
+            client = providers.make_client(self.config, provider, model)
+        except LLMError as error:
+            if not getattr(error, "auth", False) or not conn.connect(self.ui, self.config, provider):
+                self.ui.error(f"  {error}")
+                return False
+            client = providers.make_client(self.config, provider, model)
+        if provider == "local":
+            if not ensure_server(self.config, client, self.ui):
+                return False
+        else:
+            try:
+                ids = [m.get("id") for m in client.list_models(timeout=15)]
+            except LLMError as error:
+                if getattr(error, "auth", False) and conn.connect(self.ui, self.config, provider):
+                    client = providers.make_client(self.config, provider, model)
+                    ids = [m.get("id") for m in client.list_models(timeout=15)]
+                else:
+                    self.ui.error(f"  {error}")
+                    return False
+            if model and ids and model not in ids:
+                self.ui.warn(f"  {providers.label(provider)} does not list {model}; trying it anyway.")
+            if not conn.privacy_ok(self.ui, self.config, client):
+                return False
+        try:
+            client.resolve_model()
+        except LLMError as error:
+            self.ui.error(f"  {error}")
+            return False
+        was = (getattr(self.client, "provider", "local"), self.client.model)
+        self.client = client
+        self.agent.set_client(client)
+        conn.remember(self.config, provider, client.model)
+        where = providers.where(client)
+        self.ui.info(f"  model: {client.model} ({providers.label(provider)}" +
+                     (f"; your code is sent to {where})" if providers.is_cloud(client) else ")"))
+        if provider == "anthropic" and client.model in ("claude-opus-5-6", "claude-fable-5-2", "claude-mythos-5-2"):
+            self.ui.info("  (this model needs 30-day data retention on your Anthropic organization; "
+                         "under zero data retention use claude-opus-5-5)")
+        self.update_footer()
+        if was != (getattr(client, "provider", "local"), client.model):
+            self.offer_rules_check()
+        return True
+
+    def offer_rules_check(self) -> None:
+        """A new model: offer the rules check (once per model and rules version)."""
+        try:
+            from .rules import check as rules_check
+            rules_check.offer(self)
+        except Exception as error:   # never in the way of switching models
+            self.ui.warn(f"  (rules check unavailable: {error})")
+
     def save(self) -> None:
         if self.agent:
-            self.session.save(self.agent.messages, {"model": self.client.model, "base_url": self.client.base_url,
-                                                     "cwd": str(self.ctx.cwd)})
+            meta = {"model": self.client.model, "base_url": self.client.base_url, "cwd": str(self.ctx.cwd),
+                    "provider": getattr(self.client, "provider", "local")}
+            if getattr(self.client, "append_only", False) and self.agent.messages:
+                meta["instructions"] = self.agent.instructions()
+            self.session.save(self.agent.messages, meta)
             self.record_trajectory()
 
     def trajectory_path(self) -> Optional[Path]:
@@ -393,6 +543,9 @@ class App:
             self.ui.error(str(error))
             return False
         self.agent.messages = data.get("messages", [])
+        meta = data.get("meta") or {}
+        if meta.get("instructions") and meta.get("provider") == getattr(self.client, "provider", "local"):
+            self.agent.freeze_instructions(meta["instructions"])
         self.session = Session(self.config.home, self.config.project_root, data.get("id"))
         self.session.created = data.get("created", self.session.created)
         self.ui.info(f"Resumed {data.get('id')}: {data.get('title', '')[:70]} ({len(self.agent.messages)} messages)")
@@ -435,6 +588,8 @@ class App:
         if new_cwd:
             self.ctx.cwd = new_cwd
         moved = new_cwd is not None and Path(new_cwd) != Path(before)
+        if moved and self.agent:
+            self.agent.rebuild_system_prompt()      # "Working directory" in the instructions
         report = self.check_output(command, output, code, explicit)
         checked = report is not None and (report.diagnostics or report.suggestions)
         if not checked or report.phase == "run":
@@ -647,20 +802,56 @@ class App:
                     ui.info(f"  permission mode: {rest}")
             else:
                 ui.out(f"  permission mode: {self.permissions.mode}  (modes: {', '.join(PERMISSION_MODES)})")
-        elif name in ("/model", "/models"):
-            if rest and name == "/model":
-                self.client.model = rest
-                self.agent.rebuild_system_prompt()
-                ui.info(f"  model: {rest}")
+        elif name == "/model":
+            if rest:
+                provider, model = providers.parse_model_arg(rest)
+                self.switch_model(provider, model)
             else:
-                try:
-                    models = self.client.list_models()
-                    for m in models:
-                        mark = "→" if m.get("id") == self.client.model else " "
-                        ctx_len = m.get("context_length") or m.get("max_model_len") or ""
-                        ui.out(f"  {mark} {m.get('id')}  {('context ' + str(ctx_len)) if ctx_len else ''}")
-                except LLMError as error:
-                    ui.error(f"  {error}")
+                from .providers import connect as conn
+                choice = conn.pick(ui, self.config, (getattr(self.client, "provider", "local"), self.client.model))
+                if choice:
+                    self.switch_model(choice[0], choice[1])
+        elif name == "/models":
+            try:
+                models = self.client.list_models()
+                ui.out(f"  {providers.label(getattr(self.client, 'provider', 'local'))}:")
+                for m in models:
+                    mark = "→" if m.get("id") == self.client.model else " "
+                    ctx_len = m.get("context_length") or m.get("max_model_len") or ""
+                    ui.out(f"  {mark} {m.get('id')}  {('context ' + str(ctx_len)) if ctx_len else ''}")
+                ui.out("  /model switches, also to Claude, OpenAI or another server.")
+            except LLMError as error:
+                ui.error(f"  {error}")
+        elif name == "/connect":
+            from .providers import connect as conn
+            target = rest or ui.choose("Connect", [("Claude (Anthropic API)", "anthropic"), ("OpenAI API", "openai"),
+                                                   ("An OpenAI-compatible server", "server"), ("Cancel", None)],
+                                       cancel=None)
+            if target and providers.normalize(target) in ("server",) or (target or "").startswith("server"):
+                added = conn.add_server(ui, self.config)
+                if added and ui.confirm(f"Use {added} now?"):
+                    self.switch_model(added, "")
+            elif target and conn.connect(ui, self.config, target):
+                p = providers.normalize(target)
+                if ui.confirm(f"Switch to {providers.label(p)} now?"):
+                    self.switch_model(p, providers.model_for(self.config, p))
+        elif name == "/effort":
+            levels = ("low", "medium", "high", "xhigh", "max")
+            if rest and rest not in levels + ("default",):
+                ui.error("  /effort low | medium | high | xhigh | max | default")
+            elif rest:
+                self.agent.effort = "" if rest == "default" else rest
+                self.config["effort"] = self.agent.effort
+                save_user_setting("effort", self.agent.effort)
+                ui.info(f"  effort: {self.agent.effort or 'the model default'}" +
+                        ("" if providers.is_cloud(self.client) else
+                         " (used by Claude and OpenAI models; the local AI uses /think)"))
+            else:
+                ui.out(f"  effort: {self.agent.effort or 'the model default (medium on Claude Opus 5.6 and Sonnet 5.6)'}\n"
+                       "  low is fastest and cheapest; high, xhigh and max think longer on hard problems.")
+        elif name == "/rules":
+            from .rules import command as rules_command
+            rules_command(self, rest)
         elif name == "/think":
             value = {"on": True, "off": False, "auto": None, "": None}.get(rest.lower(), "bad")
             if value == "bad":
@@ -725,9 +916,13 @@ class App:
         used = self.agent.estimate_tokens()
         kind, _ = pick_shell(self.ctx.shell)
         u = self.agent.usage_total
-        self.ui.out(f"  model:       {self.client.model} @ {self.client.base_url}")
+        self.ui.out(f"  model:       {self.client.model} ({providers.label(getattr(self.client, 'provider', 'local'))}) "
+                    f"@ {self.client.base_url}")
+        self.ui.out(f"  your code:   {'sent to ' + providers.where(self.client) if providers.is_cloud(self.client) else 'stays on this computer'}"
+                    + (f"   effort: {self.agent.effort}" if self.agent.effort else ""))
         self.ui.out(f"  context:     ~{used:,} / {window:,} tokens ({used / max(window, 1) * 100:.0f}%)")
-        self.ui.out(f"  tokens:      {u['prompt_tokens']:,} read, {u['completion_tokens']:,} written this session")
+        self.ui.out(f"  tokens:      {u['prompt_tokens']:,} read, {u['completion_tokens']:,} written this session"
+                    + (f" (about {money(self.agent.cost_total)})" if self.agent.cost_known else ""))
         sc = self.ctx.subcall_usage
         if sc["prompt_tokens"] or sc["completion_tokens"]:
             self.ui.out(f"  sub-calls:   {sc['prompt_tokens']:,} read, {sc['completion_tokens']:,} written (python tool)")
@@ -771,7 +966,9 @@ class App:
         model = self.client.model or "?"
         if len(model) > 30:
             model = model[:29] + "…"
-        self.ui.footer_right = f"{model} · {pct:.0f}% context"
+        cloud = providers.is_cloud(self.client)
+        cost = f" · {money(self.agent.cost_total)}" if self.agent.cost_known else ""
+        self.ui.footer_right = f"{'☁ ' if cloud else ''}{model}{cost} · {pct:.0f}% context"
 
     def cycle_mode(self) -> str:
         order = ["default", "accept-edits", "plan"] + (["yolo"] if self.started_yolo else [])
@@ -895,8 +1092,14 @@ class App:
         if sc["prompt_tokens"] or sc["completion_tokens"]:
             rows.append(f"  sub-calls {sc['prompt_tokens']:>11,} read · {sc['completion_tokens']:,} written")
         rows.append(f"  time     {minutes:>12.1f} minutes")
-        rows.append(t.style("  The model runs on this PC: no API charges.", "dim") if _is_local(self.client.base_url)
-                    else t.style(f"  Server: {self.client.base_url}", "dim"))
+        if self.agent.cost_known:
+            rows.append(f"  cost     {money(self.agent.cost_total):>12}  (an estimate; your bill from "
+                        f"{providers.where(self.client)} is the real number)")
+        if not providers.is_cloud(self.client):
+            rows.append(t.style("  The model runs on this PC: no API charges.", "dim"))
+        elif not self.agent.cost_known:
+            rows.append(t.style(f"  {providers.where(self.client)} bills these tokens; AshCode does not know this "
+                                "model's price (add it under \"prices\" in settings).", "dim"))
         self.ui.out("\n".join(rows))
 
     def user_turns(self) -> List[tuple]:
@@ -991,6 +1194,11 @@ class App:
         server = f"{engine}{host}" + (f" · {window // 1000}k context" if window else "")
         if os.environ.get("ASHCODE_DEMO"):
             server = "built-in demo: scripted answers, no model (the tools are real)"
+        if providers.is_cloud(self.client) and not os.environ.get("ASHCODE_DEMO"):
+            size = (f"{window / 1_000_000:g}M" if window >= 1_000_000 else f"{window // 1000}k") if window else ""
+            server = (f"{providers.label(getattr(self.client, 'provider', 'server'))} · {host}" +
+                      (f" · {size} context" if size else "") +
+                      f" · your code is sent to {providers.where(self.client)}")
         facts = [("model", self.client.model or "?"), ("server", server),
                  ("folder", cwd), ("mode", self.permissions.mode)]
         tips = []
@@ -999,7 +1207,34 @@ class App:
         tips += ["/ commands", "@ files", "commands run as typed (tab flips)", "! Enter: shell mode", "esc interrupts"]
         if os.environ.get("ASHCODE_DEMO"):
             tips = ['try "explain cart.py"', '"fix the failing test"', '"write a long answer" + esc'] + tips[-4:]
-        self.ui.welcome(f"AshCode {__version__}", "your local coding agent", facts, tips)
+        rules = self.rules_in_use()
+        if rules:
+            facts.append(("rules", rules))
+        self.ui.welcome(f"AshCode {__version__}", "your coding agent" if providers.is_cloud(self.client)
+                        else "your local coding agent", facts, tips)
+
+    def rules_hint(self) -> None:
+        """One line when a rules file changed since the current model's last rules check."""
+        try:
+            from .rules import check as rules_check, fingerprint, for_language
+            lang = rules_check._language(self)
+            if not lang:
+                return
+            earlier = rules_check.previous(self.config.home, getattr(self.client, "provider", "local"),
+                                           self.client.model, lang)
+            now = fingerprint(for_language(lang, self.config.project_root, self.config.home))
+            if earlier and earlier[0].get("rules") != now:
+                self.ui.info(f"  (the {rules_check.LANG_NAMES.get(lang, lang)} rules changed since {self.client.model}'s "
+                             f"last rules check, {earlier[0]['passed']}/{earlier[0]['total']}: /rules check)")
+        except Exception:
+            pass
+
+    def rules_in_use(self) -> str:
+        try:
+            from .rules import active
+            return ", ".join(r.describe() for r in active(self.config.project_root, self.config.home))
+        except Exception:
+            return ""
 
     def repl(self, first: Optional[str] = None, resume: Optional[str] = None,
              pick_theme: bool = False) -> int:
@@ -1013,7 +1248,9 @@ class App:
             self.ui.set_title(f"AshCode · {self.ctx.cwd.name or self.ctx.cwd}")
             if pick_theme:
                 self.set_theme("")
+            self._settle_privacy()
             self.banner()
+            self.rules_hint()
             from .launcher import offer_windows_setup
             offer_windows_setup(self.ui, self.config)
             if resume is not None:
@@ -1247,7 +1484,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-p", "--print", action="store_true", help="run the prompt, print the answer, exit")
     ap.add_argument("-c", "--continue", dest="cont", action="store_true", help="continue the last conversation")
     ap.add_argument("-r", "--resume", nargs="?", const="", metavar="ID", help="resume a saved conversation")
-    ap.add_argument("--model", help="model id (default: the first the server lists)")
+    ap.add_argument("--provider", help="local, claude, openai or server:<name> (default: the last one used)")
+    ap.add_argument("--model", help="model id (default: the provider's last one, or the first the server lists)")
     ap.add_argument("--base-url", help="OpenAI-compatible base URL (default http://127.0.0.1:8000/v1)")
     ap.add_argument("--api-key", help="API key, if the server wants one")
     ap.add_argument("--mode", choices=PERMISSION_MODES, help="permission mode")
@@ -1279,6 +1517,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if argv and argv[0] in ("demo", "--demo"):
         from .demo import main as demo_main
         return demo_main(argv[1:])
+    if argv and argv[0] == "connect":
+        return connect_main(argv[1:])
     if argv and argv[0] in ("setup-windows", "remove-windows"):
         from .launcher import setup_windows_main
         return setup_windows_main(["remove"] if argv[0] == "remove-windows" else [])
@@ -1297,8 +1537,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             from .demo import main as demo_main
             return demo_main([])
         os.chdir(choice)
+    provider = providers.normalize(args.provider) if args.provider else None
+    if args.base_url and not provider:
+        provider = "local"          # an explicit URL means an OpenAI-compatible server, as before
+    if os.environ.get("ASHCODE_DEMO"):
+        provider = "local"
+    if args.model and not provider:
+        guessed, _ = providers.parse_model_arg(args.model)
+        provider = guessed
+    model_override = args.model
+    if provider and provider != "local" and args.model:
+        model_override = None       # a cloud model is remembered per provider, below
     overrides: Dict[str, Any] = {
-        "model": args.model, "base_url": args.base_url, "api_key": args.api_key,
+        "provider": provider,
+        "model": model_override, "base_url": args.base_url, "api_key": args.api_key,
         "permission_mode": "yolo" if args.yolo else args.mode, "tool_mode": args.tool_mode,
         "max_turns": args.max_turns, "thinking": args.thinking,
     }
@@ -1309,6 +1561,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.theme:
         overrides["theme"] = args.theme
     config = load_config(overrides)
+    if provider and provider != "local" and args.model:
+        section = "servers" if provider.startswith("server:") else "providers"
+        key = provider.split(":", 1)[1] if provider.startswith("server:") else provider
+        entries = dict(config.get(section) or {})
+        entries[key] = dict(entries.get(key) or {}, model=args.model)
+        config[section] = entries
 
     prompt = " ".join(args.prompt).strip()
     if _stdin_has_input(waiting_ok=not prompt):
@@ -1338,6 +1596,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps({"result": answer, "model": app.client.model, "session_id": app.session.id,
                               "seconds": round(time.monotonic() - started, 1),
                               "usage": app.agent.usage_total,
+                              **({"cost_usd": round(app.agent.cost_total, 4)} if app.agent.cost_known else {}),
+                              "provider": getattr(app.client, "provider", "local"),
                               "subcall_usage": app.ctx.subcall_usage,
                               **({"error": app.agent.last_error} if app.agent.last_error else {})}, indent=2))
         return 1 if app.agent and app.agent.last_error else 0
@@ -1379,9 +1639,21 @@ def no_model_menu(ui: UI, argv: List[str]) -> int:
     ui.start()
     choice = ui.choose("No model is running yet", [
         ("Set up the local AI now (downloads an open model; takes a while)", "setup"),
+        ("Connect Claude (Anthropic API key or sign-in)", "anthropic"),
+        ("Connect OpenAI (API key)", "openai"),
         ("Try AshCode with the demo model (no download)", "demo"), ("Quit", "quit")],
         ["AshCode needs a model to talk to. The local AI (colibri and an open model) is not installed",
-         "yet, or it did not start. The messages above say which."], cancel="quit")
+         "yet, or it did not start. The messages above say which. Claude and OpenAI run in the cloud:",
+         "your code is sent to them and each request is billed to your account."], cancel="quit")
+    if choice in ("anthropic", "openai"):
+        from .providers import connect as conn
+        config = load_config()
+        ok = conn.connect(ui, config, choice)
+        ui.stop()
+        if ok:
+            save_user_setting("provider", choice)
+            return main([a for a in argv if a != "--pick"] + ["--provider", choice])
+        return 1
     ui.stop()
     if choice == "demo":
         from .demo import main as demo_main
@@ -1397,6 +1669,26 @@ def no_model_menu(ui: UI, argv: List[str]) -> int:
         except EOFError:
             pass
         return code
+    return 0
+
+
+def connect_main(argv: List[str]) -> int:
+    """`ashcode connect claude|openai|server`: sign in or save a key, outside a session."""
+    from .providers import connect as conn
+    target = argv[0] if argv else ""
+    if target in ("", "-h", "--help"):
+        print("usage: ashcode connect claude | openai | server\n\n"
+              "Sign in to Claude (browser sign-in or an API key) or OpenAI (an API key), or add an\n"
+              "OpenAI-compatible server. Keys go into the system's credential store.")
+        return 0 if target else 2
+    ui = UI(show_thinking=False, interactive=True)
+    config = load_config()
+    provider = providers.normalize(target)
+    if not conn.connect(ui, config, provider):
+        return 1
+    if provider in ("anthropic", "openai") and ui.confirm(f"Use {providers.label(provider)} from now on?"):
+        save_user_setting("provider", provider)
+        print(f"AshCode will start with {providers.label(provider)}. `ashcode --provider local` goes back.")
     return 0
 
 

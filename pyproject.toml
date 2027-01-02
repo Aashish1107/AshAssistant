@@ -12,6 +12,9 @@ license = { text = "MIT" }
 dependencies = []          # standard library only
 
 [project.optional-dependencies]
+# Claude and OpenAI. AshCode installs these by itself the first time you connect one (into
+# ~/.ashcode/pylib, asking first); `pip install ashcode[cloud]` works too.
+cloud = ["anthropic>=2.25,<3", "openai>=3.77,<4"]
 # ashtrain (fine-tuning). On Windows + NVIDIA install the CUDA build of torch first.
 train = ["torch>=2.4", "transformers>=4.51", "peft>=0.13", "safetensors", "sentencepiece", "numpy",
          "bitsandbytes>=0.45; platform_system != 'Darwin'"]
@@ -23,7 +26,9 @@ ashbench = "ashbench.cli:main"
 ashtrain = "ashtrain.cli:main"
 
 [tool.setuptools]
-packages = ["ashcode", "ashcode.tools", "ashai", "ashbench", "ashtrain"]
+packages = ["ashcode", "ashcode.tools", "ashcode.check", "ashcode.providers", "ashcode.rules",
+            "ashai", "ashbench", "ashtrain"]
 
 [tool.setuptools.package-data]
 ashai = ["patches/*.patch", "patches/BASE"]
+"ashcode.rules" = ["*.md", "checks/*.json"]

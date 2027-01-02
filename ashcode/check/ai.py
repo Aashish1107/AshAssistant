@@ -14,24 +14,55 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .fixes import CPP_EXT, HDR_EXT, Context, verify
 from .model import RULES, Diagnostic, Edit, Fix, Report, Suggestion
 
-REVIEW_SYSTEM = """You review a developer's C++ changes. First work out what the code is for. Then suggest changes only where they clearly matter, judged by these rules in priority order:
+# Used only when no rules file can be read: the order agreed with the user.
+FALLBACK_RULES = """When rules conflict, the first one wins:
 1. correct behaviour
 2. no leaks: every resource has one owner (RAII, containers, std::unique_ptr); no naked new/delete
 3. minimum overhead: no needless copies, allocations or repeated work; a better algorithm or data structure when the gain is real
 4. no duplicate code: shared logic lives in one place
 5. the C++ Core Guidelines
-6. the project's own naming and formatting: {convention}
-Exceptions are fine for error handling.
+6. the project's own naming and formatting
+Exceptions are fine for error handling. Do not restyle code that works and follows the rules."""
 
-Do not restyle code that works and follows the rules. Do not comment on unchanged code unless the change depends on it. At most {limit} suggestions; none is a good answer when nothing matters. Each suggestion needs a concrete reason and, when you can, an exact edit.
+RULE_IDS = {"correct": "correct", "leaks": "no leaks", "overhead": "minimum overhead",
+            "duplicates": "no duplicate code", "guidelines": "the language's guidelines", "naming": "the project's style"}
+
+REVIEW_FRAME = """You review a developer's {language} changes. First work out what the code is for. Then suggest changes only where they clearly matter under the rules below, judged in their priority order.
+
+{rules}
+
+The project's naming and formatting, as AshCode found them in its code: {convention}
+
+Do not comment on unchanged code unless the change depends on it. At most {limit} suggestions; none is a good answer when nothing matters. Each suggestion needs a concrete reason and, when you can, an exact edit.
 
 Answer with JSON only:
 {{"intent": "<one sentence: what this code is for>",
- "suggestions": [{{"rule": "correct|leaks|overhead|duplicates|guidelines|naming",
+ "suggestions": [{{"rule": "<one of: {rule_ids}>",
    "title": "<imperative, under 70 characters>", "why": "<the concrete problem>",
    "gain": "<the measurable benefit, e.g. O(n^2) -> O(n), one allocation instead of n>",
    "confidence": 0.0, "file": "<path>", "line": 0,
-   "edits": [{{"file": "<path>", "old": "<exact current text, unique in the file>", "new": "<replacement>"}}]}}]}}"""
+   "edits": [{{"file": "<path>", "old": "<exact current text, unique in the file>", "new": "<replacement>"}}]}}]}}
+Rule ids: {rule_meanings}."""
+
+
+def review_system(convention: str, limit: int, root: Optional[Path] = None, language: str = "cpp",
+                  priority: Optional[List[str]] = None) -> str:
+    """The review instructions: AshCode's frame around the user's rules files (general.md and
+    <language>.md), so every model reviews by the same, editable rules."""
+    rules_text = ""
+    try:
+        from ..config import ash_home
+        from ..rules import for_language
+        rulesets = for_language(language, root or Path.cwd(), ash_home())
+        rules_text = "\n\n".join(f"# {rs.title}\n{rs.body}" for rs in rulesets)
+    except Exception:
+        rules_text = ""
+    order = [r for r in (priority or RULES) if r in RULES]
+    return REVIEW_FRAME.format(language={"cpp": "C++"}.get(language, language), rules=rules_text or FALLBACK_RULES,
+                               convention=convention or "none found", limit=limit,
+                               rule_ids="|".join(order),
+                               rule_meanings=", ".join(f"{r} = {RULE_IDS[r]}" for r in order))
+
 
 EXPLAIN_SYSTEM = """A C++ build or run failed. Explain the cause to the developer in one or two plain sentences, then give the smallest fix as exact edits. Answer with JSON only:
 {"why": "<cause>", "fix": {"description": "<what to change>", "edits": [{"file": "<path>", "old": "<exact current text>", "new": "<replacement>"}]}}
@@ -52,10 +83,22 @@ def _json(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _ask(client: Any, system: str, user: str, max_tokens: int = 1800) -> str:
+def ask_turn(client: Any, system: str, user: str, max_tokens: int = 1800):
+    """One review request; the whole turn (text, usage, cost)."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    return client.complete_text(messages, options={"temperature": 0.2, "max_tokens": max_tokens,
-                                                   "enable_thinking": False})
+    if getattr(client, "cloud", False):
+        # Cloud models think before they answer and the thinking counts toward the limit.
+        options = {"max_tokens": 16000, "compaction": False}
+    else:
+        options = {"temperature": 0.2, "max_tokens": max_tokens, "enable_thinking": False}
+    if not hasattr(client, "chat"):          # anything with complete_text() will do
+        from ..llm import AssistantTurn
+        return AssistantTurn(content=client.complete_text(messages, options=options))
+    return client.chat(messages, tools=None, options=options)
+
+
+def _ask(client: Any, system: str, user: str, max_tokens: int = 1800) -> str:
+    return ask_turn(client, system, user, max_tokens).content
 
 
 def _numbered(lines: List[str], start: int, end: int) -> str:
@@ -139,9 +182,9 @@ def model_review(client: Any, ctx: Context, report: Report, focus: Dict[str, Set
         return "", []
     limit = int(settings.get("max_suggestions", 3))
     listed = "\n".join(f"- [{s.rule}] {s.file}:{s.line} {s.title} ({s.source})" for s in findings[:25]) or "- none"
-    user = (f"Changed code:\n\n{code}\n\nFindings from the compiler and checkers (keep, drop or improve them; "
-            f"do not repeat them unless you add an edit):\n{listed}")
-    answer = _ask(client, REVIEW_SYSTEM.format(convention=convention, limit=limit), user)
+    user = review_user(code, listed)
+    system = review_system(convention, limit, ctx.root, "cpp", settings.get("priority"))
+    answer = _ask(client, system, user)
     data = _json(answer) or {}
     intent = str(data.get("intent") or "").strip()
     out: List[Suggestion] = []
@@ -170,6 +213,11 @@ def model_review(client: Any, ctx: Context, report: Report, focus: Dict[str, Set
         if s.title:
             out.append(s)
     return intent, out
+
+
+def review_user(code: str, findings: str = "- none") -> str:
+    return (f"Changed code:\n\n{code}\n\nFindings from the compiler and checkers (keep, drop or improve them; "
+            f"do not repeat them unless you add an edit):\n{findings}")
 
 
 def model_explain(client: Any, ctx: Context, report: Report, limit: int = 2) -> None:

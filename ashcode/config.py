@@ -18,7 +18,15 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 DEFAULTS: Dict[str, Any] = {
-    # Where the model lives. colibri's `coli serve` listens here by default.
+    # Which model AshCode talks to: "local" (the local AI below), "anthropic" (Claude),
+    # "openai", or "server:<name>" (any OpenAI-compatible server in "servers"). /model switches.
+    "provider": "local",
+    "providers": {"anthropic": {"model": "claude-opus-5-6"}, "openai": {"model": ""}},
+    "servers": {},
+    "effort": "",                # cloud models: low | medium | high | xhigh | max ("" = the model's default)
+    "prices": {},                # $ per 1M tokens for models AshCode has no price for
+    "cloud_ok": [],              # providers the user agreed to send code to
+    # Where the local model lives. colibri's `coli serve` listens here by default.
     "base_url": "http://127.0.0.1:8000/v1",
     "api_key": "local",
     "model": "",                 # empty: the first model the server lists
@@ -188,14 +196,30 @@ def save_user_setting(key: str, value: Any) -> Path:
     return path
 
 
+def _project_safe(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """A project's settings come with the code, possibly from someone else: they may pick a
+    provider, but not say where a saved API key is sent, nor agree to send code anywhere."""
+    layer = dict(layer)
+    layer.pop("servers", None)
+    layer.pop("cloud_ok", None)
+    if isinstance(layer.get("providers"), dict):
+        layer["providers"] = {name: {k: v for k, v in (entry or {}).items() if k != "base_url"}
+                              for name, entry in layer["providers"].items() if isinstance(entry, dict)}
+    return layer
+
+
 def load_config(overrides: Optional[Dict[str, Any]] = None, cwd: Optional[Path] = None) -> Config:
     root = find_project_root(cwd)
     data = copy.deepcopy(DEFAULTS)
     for path in (ash_home() / "settings.json",
                  root / ".ash" / "settings.json",
                  root / ".ash" / "settings.local.json"):
-        data = _merge(data, _read_json(path))
+        layer = _read_json(path)
+        if path.parent != ash_home():
+            layer = _project_safe(layer)
+        data = _merge(data, layer)
     env_map = {
+        "ASHCODE_PROVIDER": "provider",
         "ASHCODE_BASE_URL": "base_url",
         "ASHCODE_API_KEY": "api_key",
         "ASHCODE_MODEL": "model",

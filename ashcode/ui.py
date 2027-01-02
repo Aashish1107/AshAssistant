@@ -372,12 +372,15 @@ class UI:
             return options[int(answer) - 1][1]
         return cancel
 
-    def ask_text(self, title: str, prompt: str, initial: str = "") -> Optional[str]:
+    def ask_text(self, title: str, prompt: str, initial: str = "", secret: bool = False) -> Optional[str]:
         if not self.interactive:
             return None
         try:
+            if secret:
+                import getpass
+                return getpass.getpass(f"{title}: {prompt} (typing is hidden) ").strip() or None
             return input(f"{title}: {prompt} ").strip() or None
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
             return None
 
     def set_title(self, text: str) -> None:

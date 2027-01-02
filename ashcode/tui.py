@@ -382,6 +382,7 @@ class Choice:
         self.result: Optional[Tuple[Any, str]] = None
         self.done = threading.Event()
         self.text_only = False          # just a line of text to type (ask_text)
+        self.secret = False             # mask what is typed (API keys)
 
     def _move(self, delta: int) -> None:
         self.index = (self.index + delta) % len(self.options)
@@ -460,6 +461,9 @@ class Choice:
                 rows.append("")
             rows.append(t.style(self.feedback_prompt, "dim"))
             text, cur = self.input.text, self.input.cursor
+            if self.secret:   # an API key: show that something was typed, not what
+                text = ("•" * min(len(text), 40)) + (f" ({len(text)} characters)" if len(text) > 40 else "")
+                cur = min(cur, 40)
             at = text[cur] if cur < len(text) else " "
             rows.append(t.style("› ", self.role, bold=True) + text[:cur] + t.style(at, reverse=True) + text[cur + 1:])
         return box(rows, cols, self.role, self.title)
@@ -1191,11 +1195,11 @@ class TUI(UI):
                                           on_change=changed if on_change else None))
         return value
 
-    def ask_text(self, title: str, prompt: str, initial: str = "") -> Optional[str]:
+    def ask_text(self, title: str, prompt: str, initial: str = "", secret: bool = False) -> Optional[str]:
         if not self._started:
-            return super().ask_text(title, prompt, initial)
+            return super().ask_text(title, prompt, initial, secret=secret)
         modal = Choice(title, [("", "text")], feedback="text", feedback_prompt=prompt, cancel="text")
-        modal.stage, modal.text_only = "feedback", True
+        modal.stage, modal.text_only, modal.secret = "feedback", True, secret
         modal.input.set(initial)
         _, text = self._run_modal(modal)
         return text or None

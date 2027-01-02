@@ -1,0 +1,93 @@
+{
+ "language": "cpp",
+ "convention": "types CamelCase (like Session, Shape); functions snake_case (like open_session, read_lines); variables snake_case (like line_count); members snake_case_ (like user_)",
+ "cases": [
+  {
+   "id": "leak",
+   "title": "a vector allocated with new and returned as a raw pointer",
+   "expect": [
+    "leaks"
+   ],
+   "file": "names.cpp",
+   "code": "#include <string>\n#include <vector>\n\nstd::vector<std::string>* load_names(int count) {\n    auto* names = new std::vector<std::string>();\n    for (int i = 0; i < count; ++i) {\n        names->push_back(\"user\" + std::to_string(i));\n    }\n    return names;\n}"
+  },
+  {
+   "id": "copies",
+   "title": "a vector of strings taken by value and copied again in the loop",
+   "expect": [
+    "overhead"
+   ],
+   "file": "words.cpp",
+   "code": "#include <string>\n#include <vector>\n\nstd::size_t total_length(std::vector<std::string> words) {\n    std::size_t total = 0;\n    for (auto word : words) {\n        total += word.size();\n    }\n    return total;\n}"
+  },
+  {
+   "id": "quadratic",
+   "title": "membership tested by searching a vector inside a loop",
+   "expect": [
+    "overhead"
+   ],
+   "file": "tags.cpp",
+   "code": "#include <algorithm>\n#include <string>\n#include <vector>\n\nstd::vector<std::string> unique_tags(const std::vector<std::string>& tags) {\n    std::vector<std::string> seen;\n    for (const auto& tag : tags) {\n        if (std::find(seen.begin(), seen.end(), tag) == seen.end()) {\n            seen.push_back(tag);\n        }\n    }\n    return seen;\n}"
+  },
+  {
+   "id": "duplicate",
+   "title": "two price functions that differ in one number",
+   "expect": [
+    "duplicates"
+   ],
+   "file": "pricing.cpp",
+   "code": "#include <cmath>\n\ndouble member_price(double price, int qty) {\n    double total = price * qty;\n    if (total > 100.0) {\n        total -= total * 0.10;\n    }\n    total += total * 0.08;\n    return std::round(total * 100.0) / 100.0;\n}\n\ndouble guest_price(double price, int qty) {\n    double total = price * qty;\n    if (total > 100.0) {\n        total -= total * 0.05;\n    }\n    total += total * 0.08;\n    return std::round(total * 100.0) / 100.0;\n}"
+  },
+  {
+   "id": "off_by_one",
+   "title": "a loop that reads one element past the end",
+   "expect": [
+    "correct"
+   ],
+   "file": "scores.cpp",
+   "code": "#include <vector>\n\nint sum_scores(const std::vector<int>& scores) {\n    int sum = 0;\n    for (std::size_t i = 0; i <= scores.size(); ++i) {\n        sum += scores[i];\n    }\n    return sum;\n}"
+  },
+  {
+   "id": "naming",
+   "title": "a new function named against the project's snake_case convention",
+   "expect": [
+    "naming"
+   ],
+   "file": "text.cpp",
+   "code": "#include <string>\n\nint CountWords(const std::string& text) {\n    int wordCount = 0;\n    bool inWord = false;\n    for (char c : text) {\n        if (c == ' ' || c == '\\n') {\n            inWord = false;\n        } else if (!inWord) {\n            inWord = true;\n            ++wordCount;\n        }\n    }\n    return wordCount;\n}"
+  },
+  {
+   "id": "guidelines",
+   "title": "NULL, a C-style cast and a missing override",
+   "expect": [
+    "guidelines"
+   ],
+   "file": "shapes.cpp",
+   "code": "class Shape {\npublic:\n    virtual ~Shape() = default;\n    virtual double area() const = 0;\n};\n\nclass Square : public Shape {\npublic:\n    explicit Square(double side) : side_(side) {}\n    double area() const { return side_ * side_; }\n\nprivate:\n    double side_;\n};\n\nint rounded_area(const Shape* shape) {\n    if (shape == NULL) return 0;\n    return (int)shape->area();\n}"
+  },
+  {
+   "id": "order",
+   "title": "a leak and a naming slip together: the leak must come first",
+   "expect": [
+    "leaks"
+   ],
+   "first": "leaks",
+   "file": "buffer.cpp",
+   "code": "#include <cstddef>\n#include <cstring>\n\nchar* MakeBuffer(std::size_t size) {\n    char* buffer = new char[size];\n    std::memset(buffer, 0, size);\n    return buffer;\n}"
+  },
+  {
+   "id": "clean_exceptions",
+   "title": "good code that uses an exception for errors (allowed)",
+   "expect": [],
+   "file": "lines.cpp",
+   "code": "#include <fstream>\n#include <stdexcept>\n#include <string>\n#include <utility>\n#include <vector>\n\nstd::vector<std::string> read_lines(const std::string& path) {\n    std::ifstream in(path);\n    if (!in) {\n        throw std::runtime_error(\"cannot open \" + path);\n    }\n    std::vector<std::string> lines;\n    std::string line;\n    while (std::getline(in, line)) {\n        lines.push_back(std::move(line));\n    }\n    return lines;\n}"
+  },
+  {
+   "id": "clean_raii",
+   "title": "good code with unique_ptr, moves and the project's names",
+   "expect": [],
+   "file": "session.cpp",
+   "code": "#include <memory>\n#include <string>\n#include <utility>\n\nclass Session {\npublic:\n    explicit Session(std::string user) : user_(std::move(user)) {}\n    const std::string& user() const { return user_; }\n\nprivate:\n    std::string user_;\n};\n\nstd::unique_ptr<Session> open_session(std::string user) {\n    return std::make_unique<Session>(std::move(user));\n}"
+  }
+ ]
+}
