@@ -319,6 +319,39 @@ class TUITests(unittest.TestCase):
         self.assertIn("+ new", plain[2])
 
 
+class FolderDisplayTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = themes.current
+        themes.use(themes.Theme(name="dark", depth=0))
+        self.ui, self.out, self.patches = make_tui(cols=60)
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        themes.use(self.saved)
+
+    def test_folder_on_the_input_box_and_in_the_title(self):
+        where = {"cwd": "C:\\Users\\Aashi\\Stuff\\shop"}
+        self.ui.cwd_getter = lambda: where["cwd"]
+        self.ui.handle_key(Key("char", "x"))
+        frame = "".join(self.out)
+        self.assertIn("╭─ C:\\Users\\Aashi\\Stuff\\shop ─", strip_ansi(frame))
+        self.assertIn("\033]0;AshCode · shop\007", frame)
+        where["cwd"] = "C:\\Users\\Aashi\\Stuff\\shop\\src\\engine\\render\\backends\\vulkan"
+        self.out.clear()
+        self.ui.handle_key(Key("char", "y"))
+        frame = "".join(self.out)
+        top = next(l for l in strip_ansi(frame).split("\n") if "╭─" in l)
+        self.assertIn("…\\", top)                      # long paths keep their last folders
+        self.assertTrue(top.rstrip().endswith("╮"))
+        self.assertIn("vulkan", top)
+        self.assertIn("AshCode · vulkan", frame)
+
+    def test_fit_path(self):
+        self.assertEqual(tui_mod.fit_path("/home/a/b", 40), "/home/a/b")
+        self.assertEqual(tui_mod.fit_path("/home/aashi/projects/shop/src", 14), "…/shop/src")
+
+
 class CustomCommandTests(unittest.TestCase):
     def test_load_and_expand(self):
         from ashcode.cli import expand_command, load_custom_commands

@@ -76,12 +76,28 @@ def pretty_label(label: str) -> str:
     return title + t.style("(", "dim") + arg + t.style(")", "dim")
 
 
-def box(rows: Sequence[str], cols: int, role: str = "accent", title: str = "") -> List[str]:
+def fit_path(path: str, room: int) -> str:
+    """The path, or its last folders after an ellipsis when it does not fit in `room` columns."""
+    if width(path) <= room:
+        return path
+    sep = "\\" if "\\" in path else "/"
+    parts = [p for p in re.split(r"[\\/]", path) if p]
+    tail = ""
+    for part in reversed(parts):
+        candidate = part + (sep + tail if tail else "")
+        if width(candidate) + 2 > room:
+            break
+        tail = candidate
+    return ("…" + sep + tail) if tail else truncate(path, room)
+
+
+def box(rows: Sequence[str], cols: int, role: str = "accent", title: str = "",
+        title_role: Optional[str] = None, title_bold: bool = True) -> List[str]:
     """A rounded box exactly `cols` wide around `rows`."""
     t = themes.current
     inner = cols - 4
     head = f" {title} " if title else ""
-    top = t.style("╭─", role) + (t.style(head, role, bold=True) if head else "") + \
+    top = t.style("╭─", role) + (t.style(head, title_role or role, bold=title_bold) if head else "") + \
         t.style("─" * max(0, cols - 3 - width(head)) + "╮", role)
     side = t.style("│", role)
     out = [top]
@@ -511,6 +527,8 @@ class TUI(UI):
         self.on_cycle_mode: Optional[Callable[[], str]] = None
         self.usage_source: Optional[Callable[[], int]] = None
         self.footer_right = ""
+        self.cwd_getter: Callable[[], str] = lambda: ""      # the folder shown on the input box
+        self._title_cwd = ""
 
         self._live: List[str] = []
         self._at_blank = True
@@ -644,6 +662,11 @@ class TUI(UI):
         """Clear the live region, print `static` rows above it, draw it again. Hold the lock."""
         cols, rows = size()
         out: List[str] = ["\033[?2026h", self._clear_live(cols)]
+        cwd = self.cwd_getter() if self.show_input else ""
+        if cwd and cwd != self._title_cwd:        # the window title follows the folder
+            self._title_cwd = cwd
+            name = re.split(r"[\\/]", cwd.rstrip("\\/"))[-1] or cwd
+            out.append(f"\033]0;AshCode · {name}\007")
         if static:
             for row in static:
                 out.append(row + ("\033[0m" if "\033[" in row else "") + "\n")
@@ -779,7 +802,8 @@ class TUI(UI):
         if len(vis) > limit:
             rows[-1] = truncate(rows[-1], inner - 8)
             rows[-1] = pad(rows[-1], inner - 8) + t.style(f" {first + len(shown)}/{len(vis)}", "faint")
-        return box(rows, cols, role if focus else "faint")
+        folder = fit_path(self.cwd_getter() or "", max(10, cols - 8))
+        return box(rows, cols, role if focus else "faint", title=folder, title_role="text", title_bold=False)
 
     def _menu(self) -> Optional[Tuple[str, List[Tuple[str, str, str]]]]:
         if self.editor.version == self._menu_dismissed or self.modal is not None:

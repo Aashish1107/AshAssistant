@@ -324,6 +324,9 @@ class UI:
     def read_line(self) -> Optional[str]:
         """One message: \\ at a line end continues it, \"\"\" opens a multi-line block. None at EOF."""
         prompt = C.accent("› ") if C.on else "> "
+        getter = getattr(self, "cwd_getter", None)
+        if callable(getter) and getter():
+            self.out(C.dim(str(getter())))          # the folder, above every prompt
         try:
             line = input(prompt)
         except EOFError:

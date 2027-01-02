@@ -269,6 +269,7 @@ class App:
 
     def watch(self, command: str) -> None:
         from .sense import Watcher
+        command = command.strip().lstrip("!").strip()     # `/watch !npm test` means `/watch npm test`
         watcher = Watcher(self.embedder(), z=float(self.sense_settings.get("watch_z", 3.0)))
         how = "meaning changes and errors" if watcher.embedder else "errors (no embedding model)"
         self.ui.info(f"  watching `{command}`: AshCode wakes on {how}. Ctrl+C stops.")
@@ -425,9 +426,11 @@ class App:
 
     # ---- commands --------------------------------------------------------
     def shell_shortcut(self, command: str, explicit: bool = False) -> None:
+        before = self.ctx.cwd
         code, output, new_cwd, timed_out = run_command(command, self.ctx.cwd, 600, self.ctx.shell)
         if new_cwd:
             self.ctx.cwd = new_cwd
+        moved = new_cwd is not None and Path(new_cwd) != Path(before)
         report = self.check_output(command, output, code, explicit)
         checked = report is not None and (report.diagnostics or report.suggestions)
         if not checked or report.phase == "run":
@@ -439,6 +442,8 @@ class App:
             self.show_report(report)
         elif code:
             self.ui.info(f"[exit code {code}]")
+        if moved:
+            self.ui.info(f"  now in {self.ctx.cwd}")
         shown = output if len(output) < 8000 else output[:4000] + "\n...\n" + output[-4000:]
         if checked:
             shown = report.summary_for_model() + "\n\nLast lines of the output:\n" + "\n".join(
@@ -740,6 +745,7 @@ class App:
         ui.commands = [(n, a, d) for n, a, d in COMMANDS] + [
             (n, c.get("args", ""), c.get("description", "")) for n, c in sorted(self.custom.items())]
         ui.mode_getter = lambda: self.permissions.mode
+        ui.cwd_getter = lambda: str(self.ctx.cwd)
         ui.on_cycle_mode = self.cycle_mode
         ui.file_source = self.project_files
         ui.usage_source = lambda: (self.agent.usage_total.get("completion_tokens", 0) if self.agent else 0)
