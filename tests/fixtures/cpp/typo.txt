@@ -1,0 +1,9 @@
+src/typo.cpp: In function 'int main()':
+src/typo.cpp:5:10: error: 'coutt' is not a member of 'std'; did you mean 'cout'?
+    5 |     std::coutt << total << "\n";
+      |          ^~~~~
+      |          cout
+src/typo.cpp:6:12: error: 'totl' was not declared in this scope; did you mean 'total'?
+    6 |     return totl;
+      |            ^~~~
+      |            total

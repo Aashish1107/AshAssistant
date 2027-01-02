@@ -1,0 +1,14 @@
+src/nomatch.cpp: In function 'int main()':
+src/nomatch.cpp:8:16: error: no matching function for call to 'area(std::string&, int)'
+    8 |     return area(s, 2);
+      |            ~~~~^~~~~~
+src/nomatch.cpp:3:5: note: candidate: 'int area(int, int)'
+    3 | int area(int w, int h) { return w * h; }
+      |     ^~~~
+src/nomatch.cpp:3:14: note:   no known conversion for argument 1 from 'std::string' {aka 'std::__cxx11::basic_string<char>'} to 'int'
+    3 | int area(int w, int h) { return w * h; }
+      |          ~~~~^
+src/nomatch.cpp:4:5: note: candidate: 'int area(double)'
+    4 | int area(double r) { return static_cast<int>(3.14 * r * r); }
+      |     ^~~~
+src/nomatch.cpp:4:5: note:   candidate expects 1 argument, 2 provided

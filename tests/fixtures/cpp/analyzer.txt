@@ -1,0 +1,37 @@
+src/leak.cpp: In function 'int main()':
+src/leak.cpp:7:12: warning: dereference of possibly-NULL 'buf' [CWE-690] [-Wanalyzer-possible-null-dereference]
+    7 |     buf[0] = 1;
+      |     ~~~~~~~^~~
+  'int main()': events 1-2
+    |
+    |    5 | int main() {
+    |      |     ^~~~
+    |      |     |
+    |      |     (1) entry to 'main'
+    |    6 |     int* buf = make_buffer(100);
+    |      |                ~~~~~~~~~~~~~~~~
+    |      |                           |
+    |      |                           (2) calling 'make_buffer' from 'main'
+    |
+    +--> 'int* make_buffer(int)': events 3-6
+           |
+           |    3 | int* make_buffer(int n) { return new int[n]; }
+           |      |      ^~~~~~~~~~~                          ~
+           |      |      |                                    |
+           |      |      |                                    (4) following 'true' branch...
+           |      |      |                                    (5) ...to here
+           |      |      (3) entry to 'make_buffer'           (6) this call could return NULL
+           |
+    <------+
+    |
+  'int main()': events 7-8
+    |
+    |    6 |     int* buf = make_buffer(100);
+    |      |                ~~~~~~~~~~~^~~~~
+    |      |                           |
+    |      |                           (7) returning to 'main' from 'make_buffer'
+    |    7 |     buf[0] = 1;
+    |      |     ~~~~~~~~~~             
+    |      |            |
+    |      |            (8) 'buf' could be NULL: unchecked value from (6)
+    |

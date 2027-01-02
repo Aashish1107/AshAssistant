@@ -1,0 +1,13 @@
+
+=================================================================
+==4242==ERROR: LeakSanitizer: detected memory leaks
+
+Direct leak of 400 byte(s) in 1 object(s) allocated from:
+    #0 0x7f03800fe6c8 in operator new[](unsigned long) ../../../../src/libsanitizer/asan/asan_new_delete.cpp:98
+    #1 0x5590ef121283 in make_buffer(int) src/leak.cpp:3
+    #2 0x5590ef12129b in main src/leak.cpp:6
+    #3 0x7f037f82a1c9 in __libc_start_call_main ../sysdeps/nptl/libc_start_call_main.h:58
+    #4 0x7f037f82a28a in __libc_start_main_impl ../csu/libc-start.c:360
+    #5 0x5590ef121184 in _start (/work/leak_asan+0x1184) (BuildId: a34fbf7a70c07ac5a8d0cba4f76fe57dce3d3370)
+
+SUMMARY: AddressSanitizer: 400 byte(s) leaked in 1 allocation(s).

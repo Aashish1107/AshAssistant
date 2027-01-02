@@ -1,0 +1,2 @@
+src/crash.cpp:13:53: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+-2147483647

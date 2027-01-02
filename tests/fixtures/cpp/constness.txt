@@ -1,0 +1,7 @@
+src/constness.cpp: In function 'int report(const Cart&)':
+src/constness.cpp:11:49: error: passing 'const Cart' as 'this' argument discards qualifiers [-fpermissive]
+   11 | int report(const Cart& cart) { return cart.total(); }
+      |                                       ~~~~~~~~~~^~
+src/constness.cpp:6:9: note:   in call to 'int Cart::total()'
+    6 |     int total() { return total_; }
+      |         ^~~~~

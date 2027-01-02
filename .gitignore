@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+# personal AshCode settings ("always allow" rules) and notes
+.ash/settings.local.json
+ASH.local.md

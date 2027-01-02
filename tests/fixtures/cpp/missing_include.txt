@@ -1,0 +1,14 @@
+src/missing_include.cpp: In function 'int main()':
+src/missing_include.cpp:4:10: error: 'vector' is not a member of 'std'
+    4 |     std::vector<int> prices = {3, 5};
+      |          ^~~~~~
+src/missing_include.cpp:2:1: note: 'std::vector' is defined in header '<vector>'; did you forget to '#include <vector>'?
+    1 | #include <iostream>
+  +++ |+#include <vector>
+    2 | 
+src/missing_include.cpp:4:17: error: expected primary-expression before 'int'
+    4 |     std::vector<int> prices = {3, 5};
+      |                 ^~~
+src/missing_include.cpp:5:18: error: 'prices' was not declared in this scope
+    5 |     std::cout << prices.size() << "\n";
+      |                  ^~~~~~
