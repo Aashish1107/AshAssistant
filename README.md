@@ -10,6 +10,17 @@ Your own local AI coding setup, with nothing sent to the cloud:
 
 AshCode, AshAI and ashbench use only the Python standard library (Python 3.9 or newer); ashtrain needs PyTorch. It works on Windows, macOS and Linux.
 
+## Start AshCode with a double-click (Windows)
+
+Double-click **`AshCode.exe`** in the AshAssistant folder. A terminal window opens and asks which project to work on (recent projects first, or browse to a folder), then AshCode starts there.
+
+- The first time, it offers to add AshCode to the **Start menu** and the **desktop**, an **"Open AshCode here"** entry to folders' right-click menu (on Windows 11 under "Show more options"), and an **AshCode profile in Windows Terminal** with AshCode's colours. After that, start it from any of those.
+- No Python yet? AshCode.exe offers to install it with winget (Python 3.12, about a minute).
+- No model yet? It offers to set up the local AI or to try the demo.
+- `git pull` updates AshCode; the exe stays the same. `ashcode remove-windows` removes the shortcuts and menu entries; `ashcode setup-windows` adds them again.
+
+The launcher is a small C program (`windows/launcher.c`, icon `windows/ashcode.ico`). Rebuild it with `windows\build.cmd` (MinGW GCC) or `windows/build.sh` (cross-compiling on Linux).
+
 ## Quick start
 
 ```bash
@@ -229,6 +240,7 @@ A project can tune this in `.ash/check.json`, e.g. `{"max_suggestions": 5, "revi
 ## Layout
 
 ```
+AshCode.exe  the Windows launcher (source in windows/)
 ashcode/   the agent: cli.py (REPL, slash commands), agent.py (loop, compaction), llm.py (streaming
            OpenAI client, tool-call parsing), tools/ (files, shell, search, web, todo, repl,
            semantic), sense.py (code index, watcher), permissions.py, prompts.py, session.py,

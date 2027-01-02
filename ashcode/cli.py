@@ -996,9 +996,12 @@ class App:
         self.wire_ui()
         self.ui.start()
         try:
+            self.ui.set_title(f"AshCode · {self.ctx.cwd.name or self.ctx.cwd}")
             if pick_theme:
                 self.set_theme("")
             self.banner()
+            from .launcher import offer_windows_setup
+            offer_windows_setup(self.ui, self.config)
             if resume is not None:
                 self._pick_resume(resume)
             self.project_files()
@@ -1160,6 +1163,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--theme", choices=themes.THEME_NAMES, help="colours: dark (black and red), light (white and "
                                                                 "blue), auto")
     ap.add_argument("--plain", action="store_true", help="the plain line-by-line UI instead of the live one")
+    ap.add_argument("--pick", action="store_true", help="ask which project folder to open (AshCode.exe does this)")
     ap.add_argument("--version", action="version", version=f"ashcode {__version__}")
     return ap
 
@@ -1176,11 +1180,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     if argv and argv[0] in ("demo", "--demo"):
         from .demo import main as demo_main
         return demo_main(argv[1:])
+    if argv and argv[0] in ("setup-windows", "remove-windows"):
+        from .launcher import setup_windows_main
+        return setup_windows_main(["remove"] if argv[0] == "remove-windows" else [])
     if argv and argv[0] in ("ai", "setup", "install", "doctor"):
         from ashai.cli import main as ashai_main
         sub = argv[1:] if argv[0] == "ai" else (["install"] + argv[1:] if argv[0] in ("setup", "install") else argv)
         return ashai_main(sub)
     args = build_parser().parse_args(argv)
+    from . import launcher
+    launcher.remember_repo()
+    if args.pick and not args.print and use_tui(args):
+        choice = launcher.choose_project_interactive()
+        if choice is None:
+            return 0
+        if choice == "demo":
+            from .demo import main as demo_main
+            return demo_main([])
+        os.chdir(choice)
     overrides: Dict[str, Any] = {
         "model": args.model, "base_url": args.base_url, "api_key": args.api_key,
         "permission_mode": "yolo" if args.yolo else args.mode, "tool_mode": args.tool_mode,
@@ -1236,8 +1253,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         ui = UI(show_thinking=bool(config.get("show_thinking", True)), interactive=True)
     app = App(config, args, ui)
+    if not os.environ.get("ASHCODE_DEMO") and (args.pick or launcher.looks_like_project(Path.cwd())):
+        launcher.remember_project(Path.cwd())
     try:
         if not app.connect():
+            if fancy and (args.pick or os.environ.get("ASHCODE_LAUNCHER")):
+                return no_model_menu(ui, argv)
             ui.stop()
             return 1
     except KeyboardInterrupt:
@@ -1252,6 +1273,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         app.resume(None)
         resume = None
     return app.repl(prompt or None, resume=resume, pick_theme=pick_theme)
+
+
+def no_model_menu(ui: UI, argv: List[str]) -> int:
+    """Started with a double-click but no model answers: set it up, try the demo, or quit."""
+    ui.start()
+    choice = ui.choose("No model is running yet", [
+        ("Set up the local AI now (downloads an open model; takes a while)", "setup"),
+        ("Try AshCode with the demo model (no download)", "demo"), ("Quit", "quit")],
+        ["AshCode needs a model to talk to. The local AI (colibri and an open model) is not installed",
+         "yet, or it did not start. The messages above say which."], cancel="quit")
+    ui.stop()
+    if choice == "demo":
+        from .demo import main as demo_main
+        return demo_main([])
+    if choice == "setup":
+        from ashai.cli import main as ashai_main
+        code = ashai_main(["install"])
+        if code == 0:
+            print("\nThe local AI is ready. Starting AshCode…\n")
+            return main([a for a in argv if a != "--pick"])
+        try:
+            input("\nSetup did not finish. Press Enter to close. ")
+        except EOFError:
+            pass
+        return code
+    return 0
 
 
 def use_tui(args: argparse.Namespace) -> bool:

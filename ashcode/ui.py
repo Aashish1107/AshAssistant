@@ -365,6 +365,19 @@ class UI:
             return options[int(answer) - 1][1]
         return cancel
 
+    def ask_text(self, title: str, prompt: str, initial: str = "") -> Optional[str]:
+        if not self.interactive:
+            return None
+        try:
+            return input(f"{title}: {prompt} ").strip() or None
+        except EOFError:
+            return None
+
+    def set_title(self, text: str) -> None:
+        if self.interactive and not self.quiet and sys.stdout.isatty():
+            sys.stdout.write(f"\033]0;{text}\007")
+            sys.stdout.flush()
+
     def confirm(self, question: str, default: bool = True) -> bool:
         if not self.interactive:
             return default

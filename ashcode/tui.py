@@ -364,6 +364,7 @@ class Choice:
         self.on_change = on_change
         self.result: Optional[Tuple[Any, str]] = None
         self.done = threading.Event()
+        self.text_only = False          # just a line of text to type (ask_text)
 
     def _move(self, delta: int) -> None:
         self.index = (self.index + delta) % len(self.options)
@@ -431,14 +432,15 @@ class Choice:
             rows.append("")
         if self.question:
             rows.append(t.style(self.question, bold=True))
-        for i, (label, _) in enumerate(self.options):
+        for i, (label, _) in enumerate([] if self.text_only else self.options):
             number = f"{i + 1}."
             if i == self.index:
                 rows.append(t.style("▸ ", self.role, bold=True) + t.style(f"{number} {label}", self.role, bold=True))
             else:
                 rows.append("  " + t.style(number, "dim") + " " + label)
         if self.stage == "feedback":
-            rows.append("")
+            if not self.text_only:
+                rows.append("")
             rows.append(t.style(self.feedback_prompt, "dim"))
             text, cur = self.input.text, self.input.cursor
             at = text[cur] if cur < len(text) else " "
@@ -1117,6 +1119,18 @@ class TUI(UI):
         value, _ = self._run_modal(Choice(title, options, body, cancel=cancel, selected=selected,
                                           on_change=changed if on_change else None))
         return value
+
+    def ask_text(self, title: str, prompt: str, initial: str = "") -> Optional[str]:
+        if not self._started:
+            return super().ask_text(title, prompt, initial)
+        modal = Choice(title, [("", "text")], feedback="text", feedback_prompt=prompt, cancel="text")
+        modal.stage, modal.text_only = "feedback", True
+        modal.input.set(initial)
+        _, text = self._run_modal(modal)
+        return text or None
+
+    def set_title(self, text: str) -> None:
+        write(f"\033]0;{text}\007")
 
     def welcome(self, title: str, subtitle: str, facts: Sequence[Tuple[str, str]], tips: Sequence[str]) -> None:
         t = themes.current
