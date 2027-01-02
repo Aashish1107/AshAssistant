@@ -41,7 +41,7 @@ TOOL_TITLES = {"read_file": "Read", "write_file": "Write", "edit_file": "Update"
                "grep": "Search", "list_dir": "List", "web_fetch": "Fetch", "todo_write": "Todos",
                "python": "Python", "search_code": "Search code"}
 SHORTCUTS = [("/", "commands"), ("@", "mention a file"), ("git status, dir…", "commands run as typed · tab flips"),
-             ("! then enter", "shell mode on or off"),
+             ("! then enter", "shell mode on or off"), ("!!command", "give the window to a program (vim, ssh…)"),
              ("#", "add a note to ASH.md"), ("shift+tab", "switch permission mode"),
              ("esc", "interrupt · close a menu"), ("esc esc", "rewind the conversation"),
              ("\\ enter · alt+enter", "new line"), ("↑ ↓", "earlier prompts"), ("ctrl+o", "show or hide thinking"),
@@ -533,6 +533,7 @@ class TUI(UI):
         self.shell_glyph = "$"
         self.shell_sticky = False                           # shell mode: every line is a command
         self.route_override: Optional[str] = None           # Tab flipped this line
+        self.interactive_check: Optional[Callable[[str], bool]] = None
         self._title_cwd = ""
 
         self._live: List[str] = []
@@ -660,6 +661,7 @@ class TUI(UI):
             with self.lock:
                 self._suspended = False
                 self._at_blank = False
+                self._title_cwd = ""               # the program may have changed the window title
                 self._draw()
 
     # ---- drawing -------------------------------------------------------
@@ -903,6 +905,9 @@ class TUI(UI):
             not self.editor.text.startswith("!") and (self.shell_sticky or self.route_override or route == "command")
         if self.notice and self.notice[1] > now:
             left = t.style(self.notice[0], self.notice[2])
+        elif route == "command" and self._hands_over():
+            left = t.style(f"{self.shell_glyph} opens in this window", "bash", bold=True) + \
+                t.style("  AshCode steps aside until it exits", "faint")
         elif detected and route == "command":
             left = t.style(f"{self.shell_glyph} runs as a command", "bash", bold=True) + \
                 t.style("  tab: send to AshCode instead", "faint")
@@ -1293,6 +1298,15 @@ class TUI(UI):
             self._submitted.put(full)
         else:
             self.queued.append(full)
+
+    def _hands_over(self) -> bool:
+        text = self.editor.text.strip()
+        if text.startswith("!!"):
+            return True
+        try:
+            return bool(self.interactive_check and self.interactive_check(text))
+        except Exception:
+            return False
 
     def _classify_plain(self, text: str) -> str:
         try:

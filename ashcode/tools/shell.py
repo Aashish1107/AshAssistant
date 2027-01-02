@@ -191,3 +191,40 @@ def _check_summary(command: str, output: str, code: int, ctx: ToolContext) -> st
     if not report.language or not report.diagnostics:
         return ""
     return "\n\n" + report.summary_for_model()
+
+
+def interactive_argv(command: str, shell_pref: str = "auto"):
+    """How to run a command with the real terminal (no output capture, no cwd marker)."""
+    kind, exe = pick_shell(shell_pref)
+    if kind in ("bash", "sh"):
+        return [exe, "-c", command]
+    if kind == "powershell":
+        encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+        return [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]
+    return f'"{exe}" /d /s /c "{command}"'      # cmd.exe takes the command line as written
+
+
+def run_interactive(command: str, cwd: Path, shell_pref: str = "auto") -> int:
+    """Run a program that needs the keyboard in this terminal; return its exit code.
+
+    Ctrl+C goes to the program: AshCode ignores it until the program exits (with a handler, not
+    SIG_IGN, so the program does not inherit the "ignore" setting).
+    """
+    env = dict(os.environ)
+    env["ASHCODE"] = "1"
+    for key in ("GIT_TERMINAL_PROMPT", "GIT_PAGER", "PAGER"):
+        if env.get(key) in ("0", "cat"):
+            env.pop(key)
+    previous = None
+    try:
+        previous = signal.signal(signal.SIGINT, lambda *_: None)
+    except (ValueError, OSError):          # not the main thread
+        previous = None
+    try:
+        return subprocess.call(interactive_argv(command, shell_pref), cwd=str(cwd), env=env)
+    except OSError as error:
+        sys.stderr.write(f"could not start: {error}\n")
+        return 127
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)

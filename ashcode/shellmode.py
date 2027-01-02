@@ -143,3 +143,69 @@ def classify(text: str, which: Callable[[str], Optional[str]] = shutil.which,
 
 def prompt_glyph(shell_kind: str) -> str:
     return {"powershell": "PS>", "cmd": ">", "bash": "$", "sh": "$"}.get(shell_kind, "$")
+
+
+# --------------------------------------------------------------------------
+# programs that need the keyboard: AshCode hands the window over to them
+# --------------------------------------------------------------------------
+
+INTERACTIVE = {"vim", "vi", "nvim", "gvim", "nano", "micro", "emacs", "hx", "helix", "kak", "less", "most", "man",
+               "top", "htop", "btop", "ssh", "telnet", "ftp", "sftp", "mysql", "psql", "sqlite3", "mongosh",
+               "redis-cli", "gdb", "lldb", "ipython", "irb", "ghci", "tig", "lazygit", "fzf", "ncdu", "mc", "vifm",
+               "ranger", "nnn", "tmux", "screen", "edit"}
+SHELLS = {"powershell", "pwsh", "cmd", "bash", "zsh", "sh", "fish", "wsl", "nu"}
+REPLS = {"python", "python3", "py", "node", "lua", "julia", "deno", "bun", "ruby", "php", "r", "scala", "clojure"}
+SHELL_COMMAND_FLAGS = {"-c", "-command", "-file", "-encodedcommand", "-f", "/c", "-e", "--command", "--exec"}
+DB_COMMAND_FLAGS = {"-c", "-e", "--command", "--execute", "-batch", "-cmd", "--eval", "-f", "--file"}
+
+
+def _exe(word: str) -> str:
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def is_interactive(command: str) -> bool:
+    """Does this command need the keyboard (an editor, a REPL, a password prompt)?"""
+    words = _words(command.strip())
+    if not words:
+        return False
+    first, args = _exe(words[0]), words[1:]
+    flags = [a for a in args if a.startswith("-") or (IS_WINDOWS and a.startswith("/"))]
+    lower = [a.lower() for a in args]
+    if first in SHELLS:
+        if first == "cmd" and "/k" in lower:
+            return True
+        return all(a.startswith(("-", "/")) for a in args) and not any(a in SHELL_COMMAND_FLAGS for a in lower)
+    if first in ("mysql", "psql", "sqlite3", "mongosh", "redis-cli"):
+        return not any(a in DB_COMMAND_FLAGS for a in lower) and not (first == "sqlite3" and len(args) >= 2)
+    if first in INTERACTIVE:
+        return True
+    if first in REPLS:
+        if "-i" in lower or ("-a" in lower and first == "php"):
+            return True
+        positional = [a for a in args if not a.startswith("-")]
+        if first == "py":
+            positional = [a for a in positional if not re.fullmatch(r"-?\d(\.\d+)?", a)]
+        return not positional and not any(a in ("-c", "-m", "-e", "--eval", "-p", "--print") for a in lower)
+    if first == "git" and args:
+        sub = next((a for a in args if not a.startswith("-")), "")
+        rest = args[args.index(sub) + 1:] if sub in args else []
+        rlow = [a.lower() for a in rest]
+        if sub == "commit":
+            gives_message = any(a in ("-m", "--message", "-f", "--file", "--no-edit", "-c", "--reuse-message")
+                                or a.startswith(("--message=", "--file=", "--fixup", "--squash=")) or
+                                (re.fullmatch(r"-[a-z]*m[a-z]*", a) is not None) for a in rlow)
+            return not gives_message
+        if sub == "rebase":
+            return any(a in ("-i", "--interactive", "--continue", "--edit-todo") for a in rlow)
+        if sub in ("add", "checkout", "reset", "stash", "restore", "commit"):
+            return any(a in ("-p", "--patch", "-i", "--interactive") for a in rlow)
+        if sub == "tag":
+            return any(a in ("-a", "-s", "--annotate") for a in rlow) and not any(a in ("-m", "-f") for a in rlow)
+        return False
+    if first in ("npm", "yarn", "pnpm") and "init" in lower:
+        return not any(a in ("-y", "--yes") for a in lower)
+    if first in ("docker", "podman", "kubectl"):
+        return any(a in ("-it", "-ti", "--interactive") or re.fullmatch(r"-[a-z]*i[a-z]*t[a-z]*|-[a-z]*t[a-z]*i[a-z]*", a)
+                   is not None for a in lower)
+    return False

@@ -420,6 +420,53 @@ class ShellModeTests(unittest.TestCase):
         self.assertFalse(self.ui.shell_sticky)
 
 
+class HandOverTests(unittest.TestCase):
+    def test_detects_programs_that_need_the_keyboard(self):
+        from ashcode.shellmode import is_interactive
+        for c in ["vim cart.py", "python", "py -3", "node", "ssh me@host", "git commit", "git rebase -i HEAD~2",
+                  "npm init", "docker run -it ubuntu", "powershell", "cmd /k", "sqlite3 shop.db", "less log.txt"]:
+            self.assertTrue(is_interactive(c), c)
+        for c in ["python main.py", "python -m pytest", 'git commit -m "x"', 'git commit -am "x"', "git log",
+                  "npm init -y", "cmake --build build", "powershell -Command dir", "cmd /c dir", "dir"]:
+            self.assertFalse(is_interactive(c), c)
+
+    def test_footer_says_it_opens_in_the_window(self):
+        saved = themes.current
+        themes.use(themes.Theme(name="dark", depth=0))
+        ui, out, patches = make_tui()
+        try:
+            from ashcode.shellmode import is_interactive
+            ui.classifier = lambda t: "command"
+            ui.interactive_check = is_interactive
+            ui.handle_key(Key("char", "python"))
+            self.assertIn("opens in this window", strip_ansi(out[-1]))
+            ui.editor.clear()
+            ui.handle_key(Key("char", "!!mytool --wizard"))
+            self.assertIn("opens in this window", strip_ansi(out[-1]))
+        finally:
+            for p in patches:
+                p.stop()
+            themes.use(saved)
+
+    def test_app_hands_over_and_tells_the_model(self):
+        from types import SimpleNamespace
+        from ashcode.cli import App
+        from ashcode.config import load_config
+        from ashcode.ui import QuietUI
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ASHCODE_HOME": tmp}):
+            app = App(load_config(cwd=Path(tmp)), SimpleNamespace(log_trajectory=None), QuietUI())
+            calls = []
+            with mock.patch("ashcode.tools.shell.run_interactive", side_effect=lambda c, cwd, sh: calls.append(c) or 0), \
+                    mock.patch("ashcode.ui.setup_console"):
+                self.assertTrue(app.run_user_command("vim notes.txt"))
+                self.assertTrue(app.run_user_command("!mytool --wizard"))      # from !!mytool
+            self.assertEqual(calls, ["vim notes.txt", "mytool --wizard"])
+            self.assertIn("interactively", app.pending_notes[0])
+            with mock.patch.object(app, "shell_shortcut") as captured:
+                app.run_user_command("git status")
+                captured.assert_called_once_with("git status")
+
+
 class CustomCommandTests(unittest.TestCase):
     def test_load_and_expand(self):
         from ashcode.cli import expand_command, load_custom_commands

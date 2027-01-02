@@ -64,6 +64,7 @@ KEYS_HELP = [
     ("tab", "flip a line between running it as a command and sending it to AshCode"),
     ("! then enter", "shell mode: every line runs as a command until ! Enter or Esc"),
     ("!<command>", "always run as a command; AshCode sees the output"),
+    ("!!<command>", "give the window to the program (vim, python, ssh open this way by themselves)"),
     ("#<note>", "add a note to this project's ASH.md"),
     ("@path", "attach a file (tab completes)"),
     ("shift+tab", "switch permission mode: default → accept edits → plan"),
@@ -752,6 +753,7 @@ class App:
         from . import shellmode
         ui.shell_glyph = shellmode.prompt_glyph(pick_shell(self.ctx.shell)[0])
         ui.classifier = self.classify if self.config.get("shell_detect", True) else None
+        ui.interactive_check = lambda text: shellmode.is_interactive(text.lstrip("!").strip())
         ui.on_cycle_mode = self.cycle_mode
         ui.file_source = self.project_files
         ui.usage_source = lambda: (self.agent.usage_total.get("completion_tokens", 0) if self.agent else 0)
@@ -1068,7 +1070,8 @@ class App:
                 continue
             route = self.route_line(text, forced_message)
             command = text[1:].strip() if text.startswith("!") else text
-            self.ui.echo_user(command if route == "command" else line.rstrip(), command=route == "command")
+            self.ui.echo_user(command.lstrip("!").strip() if route == "command" else line.rstrip(),
+                              command=route == "command")
             try:
                 if route == "slash":
                     if not self.slash(text):
@@ -1088,6 +1091,21 @@ class App:
                 self.ui.end_turn()
                 self.ui.warn("  ⎿  Interrupted.")
             self.update_footer()
+
+    def hand_over(self, command: str) -> int:
+        """Give the window to a program that needs the keyboard; come back when it exits."""
+        from .tools.shell import run_interactive
+        from .ui import setup_console
+        name = command.split()[0] if command.split() else command
+        self.ui.info(f"  {name} has the window now; AshCode comes back when it exits")
+        with self.ui.suspend():
+            code = run_interactive(command, self.ctx.cwd, self.ctx.shell)
+            setup_console()                        # the program may have switched terminal modes off
+        self.ui.tool_call(f"bash({command})")
+        self.ui.tool_result(f"back in AshCode ({name} exited with code {code})", is_error=code not in (0, 130))
+        self.pending_notes.append(f"I ran `{command}` myself, interactively in the terminal (exit code {code}); "
+                                  "its screen was not captured.")
+        return code
 
     def _fancy(self) -> bool:
         from .tui import TUI
@@ -1122,6 +1140,13 @@ class App:
 
     def run_user_command(self, command: str) -> bool:
         """A command you typed. False to quit AshCode."""
+        from . import shellmode
+        forced = command.startswith("!")           # !!command: hand the window over, whatever it is
+        if forced:
+            command = command[1:].strip()
+        if command and (forced or shellmode.is_interactive(command)):
+            self.hand_over(command)
+            return True
         low = command.strip().lower()
         if low in ("cls", "clear"):
             self.ui.clear_screen()
